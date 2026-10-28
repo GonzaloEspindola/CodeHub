@@ -1,12 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import type { ActionKind, GitInfo, Store, TerminalHost } from "./types";
+import type { WindowTrack, Zones } from "./layout";
+import type { ActionKind, GitInfo, RepoDetails, Store, TerminalHost } from "./types";
 
 export async function loadStore(): Promise<Store> {
   const raw = await invoke<string>("load_store");
   try {
     const parsed = JSON.parse(raw) as Store;
-    return { groups: parsed.groups ?? [] };
+    return { groups: parsed.groups ?? [], layout: parsed.layout };
   } catch {
     return { groups: [] };
   }
@@ -18,6 +19,15 @@ export function saveStore(store: Store): Promise<void> {
 
 export function gitInfo(path: string): Promise<GitInfo> {
   return invoke<GitInfo>("git_info", { path });
+}
+
+export function repoDetails(path: string): Promise<RepoDetails> {
+  return invoke<RepoDetails>("repo_details", { path });
+}
+
+/** Abre una dirección http(s) en el navegador predeterminado. */
+export function openExternal(url: string): Promise<void> {
+  return invoke("open_external", { url });
 }
 
 /** Favicon o logo del proyecto como data URL, si se encuentra. */
@@ -37,10 +47,18 @@ export interface ActionSpec {
 /** Ejecuta las acciones; devuelve avisos (por ejemplo, una terminal que tuvo que abrirse en Windows Terminal). */
 export function runActions(
   actions: ActionSpec[],
-  workspace: { id: string; name: string; join: boolean },
+  workspace: { id: string; name: string; join: boolean; claudeChat: string | null; track: WindowTrack; zones: Zones | null },
 ): Promise<string[]> {
   return invoke<string[]>("run_actions", {
-    spec: { actions, join: workspace.join, workspaceId: workspace.id, workspaceName: workspace.name },
+    spec: {
+      actions,
+      join: workspace.join,
+      workspaceId: workspace.id,
+      workspaceName: workspace.name,
+      claudeChat: workspace.claudeChat,
+      track: workspace.track,
+      zones: workspace.zones,
+    },
   });
 }
 

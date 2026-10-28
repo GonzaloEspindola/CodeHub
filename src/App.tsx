@@ -1,65 +1,88 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { findIcon, gitInfo, loadStore, pickFolders, runActions, saveStore, type ActionSpec } from "./api";
-import AddFolderDialog, { baseName, type Target } from "./AddFolderDialog";
-import GroupPanel, { type Summary } from "./GroupPanel";
+import { findIcon, gitInfo, loadStore, pickFolders, saveStore } from "./api";
+import AddFolderDialog, { type Target } from "./AddFolderDialog";
+import { ackClaude, claudeHooks, sessionsOf, topState, useClaudeSessions } from "./claude";
+import ClaudeConnect from "./ClaudeConnect";
+import { addFolders } from "./groups";
+import { LayoutDialog } from "./LayoutEditor";
+import { DEFAULT_LAYOUT } from "./layout";
+import GroupConfig from "./GroupConfig";
+import GroupSection, { type View } from "./GroupSection";
+import { IconAlert, IconBriefcase, IconDock, IconFolderPlus, IconHome, IconGrid, IconLayers, IconList, IconPlus, IconLayout, IconSearch, IconSparkles, IconX } from "./icons";
+import ProjectDetail, { type Tab } from "./ProjectDetail";
+import Tabs from "./Tabs";
+import { launch, launchGroup, rememberMode, savedMode, setMode, startedHidden, type Mode } from "./launch";
+import { navigate } from "./motion";
+import { folderSummary, groupSummary } from "./status";
+import { IconButton, initials } from "./ui";
 import {
-  defaultActions,
-  defaultAutomation,
+  CATEGORY_LABEL,
   getAutomation,
-  terminalTitle,
   type ActionCfg,
   type Automation,
+  type Category,
   type Folder,
   type GitInfo,
   type Group,
   type Store,
+  type Task,
+  type WindowLayout,
 } from "./types";
 
-type Tab = "todos" | "pendientes";
+type Filter = "todos" | "pendientes";
+
+type Route =
+  | { kind: "groups" }
+  | { kind: "group"; groupId: string }
+  | { kind: "project"; groupId: string; folderId: string; tab?: Tab };
 
 interface Pending {
   paths: string[];
   defaultGroupId?: string;
 }
 
-const initials = (name: string) =>
-  name
-    .split(/[\s_-]+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((w) => w[0]!.toUpperCase())
-    .join("") || "?";
+const FILTERS: { id: Filter; label: string }[] = [
+  { id: "todos", label: "Todos" },
+  { id: "pendientes", label: "Con pendientes" },
+];
 
-function folderSummary(info?: GitInfo): Summary {
-  if (!info) return { label: "…", tone: "none" };
-  if (!info.isRepo) return { label: "sin git", tone: "none" };
-  if (info.changes > 0) return { label: `${info.changes} ${info.changes === 1 ? "cambio" : "cambios"}`, tone: "warn" };
-  if (info.ahead > 0) return { label: `${info.ahead} sin push`, tone: "info" };
-  return { label: "limpio", tone: "ok" };
+/** Qué grupos muestra la lista: todos o los de una categoría. */
+type Section = "all" | Category;
+
+const SECTIONS: { id: Section; label: string; icon: typeof IconLayers }[] = [
+  { id: "all", label: "Todos los grupos", icon: IconLayers },
+  { id: "work", label: CATEGORY_LABEL.work, icon: IconBriefcase },
+  { id: "personal", label: CATEGORY_LABEL.personal, icon: IconHome },
+];
+
+const SECTION_KEY = "codehub.section";
+const VIEW_KEY = "codehub.view";
+const EXPANDED_KEY = "codehub.expanded";
+
+function readPref<T>(key: string, fallback: T, parse: (raw: string) => T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw === null ? fallback : parse(raw);
+  } catch {
+    return fallback;
+  }
 }
 
-function groupSummary(group: Group, infos: Record<string, GitInfo>): Summary {
-  let changes = 0;
-  let ahead = 0;
-  for (const f of group.folders) {
-    const i = infos[f.path];
-    if (i?.isRepo) {
-      changes += i.changes;
-      ahead += i.ahead;
-    }
+function writePref(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Sin almacenamiento local, la preferencia dura solo esta sesión.
   }
-  if (changes > 0) return { label: `${changes} ${changes === 1 ? "cambio" : "cambios"}`, tone: "warn" };
-  if (ahead > 0) return { label: `${ahead} sin push`, tone: "info" };
-  if (group.folders.length === 0) return { label: "vacío", tone: "none" };
-  return { label: "limpio", tone: "ok" };
 }
 
 function groupBranch(group: Group, infos: Record<string, GitInfo>): string {
-  if (group.folders.length === 0) return "Sin carpetas";
+  if (group.folders.length === 0) return "";
   const repos = group.folders.filter((f) => infos[f.path]?.isRepo);
-  if (repos.length === 0) return `${group.folders.length} ${group.folders.length === 1 ? "carpeta" : "carpetas"}`;
+  if (repos.length === 0) return "sin git";
   const main = repos.find((f) => (infos[f.path]?.changes ?? 0) > 0) ?? repos[0]!;
   const extra = group.folders.length - 1;
   return infos[main.path]!.branch + (extra > 0 ? `  +${extra}` : "");
@@ -70,11 +93,26 @@ export default function App() {
   const [loaded, setLoaded] = useState(false);
   const [infos, setInfos] = useState<Record<string, GitInfo>>({});
   const [icons, setIcons] = useState<Record<string, string | null>>({});
-  const [tab, setTab] = useState<Tab>("todos");
+  const [filter, setFilter] = useState<Filter>("todos");
+  const [section, setSection] = useState<Section>(() =>
+    readPref<Section>(SECTION_KEY, "all", (r) => (r === "work" || r === "personal" ? r : "all")),
+  );
   const [query, setQuery] = useState("");
-  const [open, setOpen] = useState<string | null>(null);
+  const [view, setView] = useState<View>(() => readPref<View>(VIEW_KEY, "list", (r) => (r === "cards" ? "cards" : "list")));
+  const [expanded, setExpanded] = useState<Set<string>>(
+    () => new Set(readPref<string[]>(EXPANDED_KEY, [], (r) => JSON.parse(r) as string[])),
+  );
+  const [route, setRoute] = useState<Route>({ kind: "groups" });
   const [pending, setPending] = useState<Pending | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const claudeSessions = useClaudeSessions();
+  const [claudeConnected, setClaudeConnected] = useState<boolean | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  const [editingLayout, setEditingLayout] = useState(false);
+  const main = useRef<HTMLElement>(null);
+  const listScroll = useRef(0);
+  /** Último proyecto abierto: su ícono y nombre se transforman entre la lista y el detalle. */
+  const [morphId, setMorphId] = useState<string | null>(null);
 
   const refresh = useCallback(async (s: Store) => {
     const paths = s.groups.flatMap((g) => g.folders.map((f) => f.path));
@@ -83,12 +121,52 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    loadStore().then((s) => {
-      setStore(s);
-      setLoaded(true);
-      refresh(s);
-    });
-  }, [refresh]);
+    // Al iniciar con Windows, la app completa espera en la bandeja; el modo trabajo sí aparece.
+    const mode = savedMode();
+    startedHidden()
+      .catch(() => false)
+      .then((hidden) => (hidden && mode === "full" ? undefined : setMode(mode)))
+      .catch((e) => setError(String(e)));
+  }, []);
+
+  useEffect(() => {
+    claudeHooks().then((s) => setClaudeConnected(s.installed), () => setClaudeConnected(false));
+  }, []);
+
+  // El ícono de la bandeja cambia de modo desde Rust; acá solo se recuerda.
+  useEffect(() => {
+    const un = listen<Mode>("codehub-mode", (e) => rememberMode(e.payload));
+    return () => {
+      un.then((off) => off());
+    };
+  }, []);
+
+  // El dock pide mostrar la configuración de un grupo al volver a la app.
+  useEffect(() => {
+    const un = listen<string>("codehub-configure", (e) => showGroupConfigRef.current(e.payload));
+    // El dock agregó proyectos por su cuenta: se recarga lo guardado.
+    const unAdd = listen("codehub-store", () => reloadRef.current());
+    return () => {
+      un.then((off) => off());
+      unAdd.then((off) => off());
+    };
+  }, []);
+
+  const reload = useCallback(
+    () =>
+      loadStore().then((s) => {
+        setStore(s);
+        setLoaded(true);
+        refresh(s);
+      }),
+    [refresh],
+  );
+  const reloadRef = useRef(reload);
+  reloadRef.current = reload;
+
+  useEffect(() => {
+    reload();
+  }, [reload]);
 
   useEffect(() => {
     const onFocus = () => refresh(store);
@@ -104,7 +182,7 @@ export default function App() {
     };
   }, []);
 
-  // Busca el favicon de cada carpeta una sola vez.
+  // Busca el favicon de cada proyecto una sola vez.
   useEffect(() => {
     const missing = store.groups.flatMap((g) => g.folders.map((f) => f.path)).filter((p) => !(p in icons));
     if (missing.length === 0) return;
@@ -119,194 +197,374 @@ export default function App() {
     refresh(next);
   };
 
+  const setExpandedSaved = (update: (prev: Set<string>) => Set<string>) =>
+    setExpanded((prev) => {
+      const next = update(prev);
+      writePref(EXPANDED_KEY, JSON.stringify([...next]));
+      return next;
+    });
+
+  const toggleGroup = (id: string) => {
+    // Al desplegar un grupo se ve lo que Claude terminó en él.
+    const g = store.groups.find((x) => x.id === id);
+    if (g && !expanded.has(id)) ackClaude(sessionsOf(g, claudeSessions));
+    setExpandedSaved((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  };
+
+  const changeView = (v: View) => {
+    setView(v);
+    writePref(VIEW_KEY, v);
+  };
+
+  const showProject = (groupId: string, folderId: string, tab?: Tab) => {
+    listScroll.current = main.current?.scrollTop ?? 0;
+    // Se marca antes de capturar la transición, para que solo ese proyecto se transforme.
+    flushSync(() => setMorphId(folderId));
+    navigate(() => setRoute({ kind: "project", groupId, folderId, tab }), "forward", () => main.current?.scrollTo(0, 0));
+  };
+
+  const showGroupConfig = (groupId: string) => {
+    listScroll.current = main.current?.scrollTop ?? 0;
+    navigate(() => setRoute({ kind: "group", groupId }), "forward", () => main.current?.scrollTo(0, 0));
+  };
+
+  const showGroupConfigRef = useRef(showGroupConfig);
+  showGroupConfigRef.current = showGroupConfig;
+
+  const showGroups = () =>
+    navigate(() => setRoute({ kind: "groups" }), "back", () => main.current?.scrollTo(0, listScroll.current));
+
   const startAdd = async (defaultGroupId?: string) => {
     const paths = await pickFolders();
     if (paths.length > 0) setPending({ paths, defaultGroupId });
   };
 
   const confirmAdd = (target: Target, paths: string[]) => {
-    const folders: Folder[] = paths.map((path) => ({ id: crypto.randomUUID(), name: baseName(path), path }));
-    const newGroup = (name: string, fs: Folder[]): Group => {
-      const group: Group = { id: crypto.randomUUID(), name, folders: fs };
-      group.automation = defaultAutomation(group);
-      return group;
-    };
-    if (target.kind === "existing") {
-      commit({
-        groups: store.groups.map((g) => {
-          if (g.id !== target.groupId) return g;
-          const a = getAutomation(g);
-          return {
-            ...g,
-            folders: [...g.folders, ...folders],
-            automation: { ...a, actions: [...a.actions, ...folders.flatMap(defaultActions)] },
-          };
-        }),
-      });
-      setOpen(target.groupId);
-    } else {
-      const added =
-        target.kind === "new" ? [newGroup(target.name, folders)] : folders.map((f) => newGroup(f.name, [f]));
-      commit({ groups: [...store.groups, ...added] });
-      setOpen(added.length === 1 ? added[0]!.id : null);
-    }
+    // Un grupo creado mientras se mira una categoría queda en esa categoría.
+    const { store: next, touched } = addFolders(store, target, paths, section === "all" ? undefined : section);
+    commit(next);
+    // Se despliega el grupo para que se vean los proyectos recién agregados.
+    setExpandedSaved((prev) => new Set([...prev, ...touched]));
     setPending(null);
   };
 
   // La automatización no cambia el estado de git, así que se guarda sin volver a consultarlo.
   const updateAutomation = (groupId: string, automation: Automation) => {
-    const next = { groups: store.groups.map((g) => (g.id === groupId ? { ...g, automation } : g)) };
+    const next = { ...store, groups: store.groups.map((g) => (g.id === groupId ? { ...g, automation } : g)) };
     setStore(next);
     saveStore(next);
   };
 
-  const run = async (group: Group, actions: ActionCfg[]) => {
-    const specs: ActionSpec[] = actions.flatMap((a) => {
-      const folder = group.folders.find((f) => f.id === a.folderId);
-      if (!folder) return [];
-      return [{
-        kind: a.kind,
-        name: a.kind === "terminal" ? terminalTitle(group, a) : a.name.trim() || folder.name,
-        cwd: folder.path,
-        command: a.command,
-        host: a.host,
-      }];
-    });
-    if (specs.length === 0) {
-      setError(`No hay acciones activas para abrir en «${group.name}».`);
-      return;
-    }
-    try {
-      const warnings = await runActions(specs, {
-        id: group.id,
-        name: group.name,
-        join: getAutomation(group).joinFolders !== false,
-      });
-      setError(warnings.length > 0 ? warnings.join(" ") : null);
-    } catch (e) {
-      setError(String(e));
-    }
+  const setGlobalLayout = (layout: WindowLayout) => {
+    const next = { ...store, layout };
+    setStore(next);
+    saveStore(next);
   };
 
-  /** Abre el grupo completo, o solo una de sus carpetas: ejecuta sus acciones activas. */
-  const openGroup = (group: Group, onlyFolderId?: string) =>
-    run(
-      group,
-      getAutomation(group).actions.filter((a) => a.enabled && (!onlyFolderId || a.folderId === onlyFolderId)),
-    );
+  const setGroupLayout = (groupId: string, layout: WindowLayout | undefined) => {
+    const next = { ...store, groups: store.groups.map((g) => (g.id === groupId ? { ...g, layout } : g)) };
+    setStore(next);
+    saveStore(next);
+  };
 
-  const removeFolder = (groupId: string, folderId: string) =>
+  const setCategory = (groupId: string, category: Category | undefined) => {
+    const next = { ...store, groups: store.groups.map((g) => (g.id === groupId ? { ...g, category } : g)) };
+    setStore(next);
+    saveStore(next);
+  };
+
+  const changeSection = (s: Section) => {
+    writePref(SECTION_KEY, s);
+    if (route.kind === "groups") {
+      setSection(s);
+      return;
+    }
+    // Ruta y sección cambian juntas, para que la transición muestre directamente la lista filtrada.
+    navigate(() => {
+      setRoute({ kind: "groups" });
+      setSection(s);
+    }, "back", () => main.current?.scrollTo(0, 0));
+  };
+
+  // Igual que la automatización: las tareas no tocan git.
+  const updateTasks = (groupId: string, folderId: string, tasks: Task[]) => {
+    const next = {
+      ...store,
+      groups: store.groups.map((g) =>
+        g.id !== groupId ? g : { ...g, folders: g.folders.map((f) => (f.id === folderId ? { ...f, tasks } : f)) },
+      ),
+    };
+    setStore(next);
+    saveStore(next);
+  };
+
+  /**
+   * Abre solo un proyecto (sus acciones activas) o el grupo completo: las acciones activas de todos los proyectos,
+   * más las del grupo y el chat de Claude Code.
+   */
+  const openGroup = async (group: Group, onlyFolderId?: string) => {
+    if (!onlyFolderId) return setError(await launchGroup(group, store.layout));
+    const own = getAutomation(group).actions.filter((x) => x.enabled && x.folderId === onlyFolderId);
+    setError(await launch(group, own, store.layout));
+  };
+
+  const run = async (group: Group, actions: ActionCfg[]) => setError(await launch(group, actions, store.layout));
+
+  const removeFolder = async (group: Group, folder: Folder) => {
+    const ok = await ask(`Se quitará «${folder.name}» del grupo «${group.name}». La carpeta no se borra del disco.`, {
+      title: "Quitar proyecto",
+      kind: "warning",
+      okLabel: "Quitar",
+      cancelLabel: "Cancelar",
+    });
+    if (!ok) return;
+    showGroups();
     commit({
+      ...store,
       groups: store.groups.map((g) => {
-        if (g.id !== groupId) return g;
+        if (g.id !== group.id) return g;
         const a = getAutomation(g);
+        const folders = g.folders.filter((f) => f.id !== folder.id);
+        // Las acciones del grupo que corrían en esa carpeta pasan a la primera que quede.
+        const groupActions = (a.groupActions ?? []).flatMap((x) =>
+          x.folderId !== folder.id ? [x] : folders[0] ? [{ ...x, folderId: folders[0].id }] : [],
+        );
         return {
           ...g,
-          folders: g.folders.filter((f) => f.id !== folderId),
-          automation: { ...a, actions: a.actions.filter((x) => x.folderId !== folderId) },
+          folders,
+          automation: { ...a, actions: a.actions.filter((x) => x.folderId !== folder.id), groupActions },
         };
       }),
     });
+  };
 
   const removeGroup = async (group: Group) => {
-    const ok = await ask(`Se quitará «${group.name}» de CodeHub. Las carpetas no se borran del disco.`, {
+    const ok = await ask(`Se quitará el grupo «${group.name}» de CodeHub. Las carpetas no se borran del disco.`, {
       title: "Quitar grupo",
       kind: "warning",
       okLabel: "Quitar",
       cancelLabel: "Cancelar",
     });
-    if (ok) commit({ groups: store.groups.filter((g) => g.id !== group.id) });
+    if (!ok) return;
+    if (route.kind !== "groups") showGroups();
+    commit({ ...store, groups: store.groups.filter((g) => g.id !== group.id) });
   };
 
-  const visible = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return store.groups.filter((g) => {
-      if (q && !g.name.toLowerCase().includes(q)) return false;
-      if (tab === "pendientes") return ["warn", "info"].includes(groupSummary(g, infos).tone);
-      return true;
-    });
-  }, [store.groups, query, tab, infos]);
+  const q = query.trim().toLowerCase();
+  const visible = useMemo(
+    () =>
+      store.groups.filter((g) => {
+        if (section !== "all" && g.category !== section) return false;
+        if (q &&!g.name.toLowerCase().includes(q) && !g.folders.some((f) => f.name.toLowerCase().includes(q))) return false;
+        if (filter === "pendientes") return ["warn", "info"].includes(groupSummary(g, infos).tone);
+        return true;
+      }),
+    [store.groups, section, q, filter, infos],
+  );
+
+  const current =
+    route.kind === "project"
+      ? (() => {
+          const group = store.groups.find((g) => g.id === route.groupId);
+          const folder = group?.folders.find((f) => f.id === route.folderId);
+          return group && folder ? { group, folder, tab: route.tab } : null;
+        })()
+      : null;
+  const configGroup = route.kind === "group" ? store.groups.find((g) => g.id === route.groupId) : undefined;
+
+  const groupTile = (g: Group) => {
+    const icon = g.folders.map((f) => icons[f.path]).find(Boolean);
+    return <span className="tile">{icon ? <img src={icon} alt="" /> : initials(g.name)}</span>;
+  };
 
   return (
     <div className="shell">
       <nav className="sidebar" aria-label="Secciones">
-        <div className="brand">CodeHub</div>
-        <a href="#" className="nav-item active" aria-current="page">Proyectos</a>
+        <div className="brand">
+          <span className="brand-mark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinecap="round" strokeLinejoin="round">
+              <path d="m8 7-5 5 5 5M16 7l5 5-5 5" />
+            </svg>
+          </span>
+          CodeHub
+        </div>
+        {SECTIONS.map((s, i) => {
+          const Icon = s.icon;
+          const active = section === s.id;
+          const count = s.id === "all" ? store.groups.length : store.groups.filter((g) => g.category === s.id).length;
+          return (
+            <Fragment key={s.id}>
+              {i === 1 && <div className="nav-label">Categorías</div>}
+              <button
+                className={active ? "nav-item active" : "nav-item"}
+                aria-current={active ? "page" : undefined}
+                onClick={() => changeSection(s.id)}
+              >
+                <Icon size={16} />
+                {s.label}
+                <span className="nav-count">{count}</span>
+              </button>
+            </Fragment>
+          );
+        })}
+        <button className="nav-item layout-nav" onClick={() => setEditingLayout(true)}>
+          <IconLayout size={16} />
+          Ventanas
+          {store.layout?.enabled && <span className="dot dot-ok nav-dot" title="Disposición activada" aria-label="Disposición activada" />}
+        </button>
+        <button className="nav-item claude-nav" onClick={() => setConnecting(true)}>
+          <IconSparkles size={16} />
+          Claude Code
+          {claudeConnected !== null && (
+            <span
+              className={claudeConnected ? "dot dot-ok nav-dot" : "dot nav-dot"}
+              title={claudeConnected ? "Avisos conectados" : "Sin conectar"}
+              aria-label={claudeConnected ? "Avisos conectados" : "Sin conectar"}
+            />
+          )}
+        </button>
+        <button className="nav-item work-mode" onClick={() => setMode("work").catch((e) => setError(String(e)))}>
+          <IconDock size={16} />
+          Modo trabajo
+        </button>
       </nav>
 
-      <main className="main">
-        <div className="head">
-          <h1>Proyectos</h1>
-          <div className="head-tools">
-            <label className="sr-only" htmlFor="buscar">Buscar proyecto</label>
-            <input id="buscar" className="search" type="text" placeholder="Buscar" value={query} onChange={(e) => setQuery(e.target.value)} />
-            <button className="btn-primary" onClick={() => startAdd()}>Nuevo</button>
-          </div>
-        </div>
-
+      <main className="main" ref={main}>
         {error && (
           <div className="notice" role="alert">
-            {error} <button className="link" onClick={() => setError(null)}>Cerrar</button>
+            <IconAlert size={16} />
+            <span className="notice-text">{error}</span>
+            <IconButton label="Cerrar aviso" tip={false} onClick={() => setError(null)}>
+              <IconX size={15} />
+            </IconButton>
           </div>
         )}
 
-        <div className="tabs" role="tablist">
-          {(["todos", "pendientes"] as const).map((t) => (
-            <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? "tab active" : "tab"} onClick={() => setTab(t)}>
-              {t === "todos" ? "Todos" : "Con pendientes"}
-            </button>
-          ))}
-        </div>
-
-        {loaded && store.groups.length === 0 ? (
-          <div className="empty">
-            <p>Todavía no agregaste ningún proyecto.</p>
-            <button className="btn-primary" onClick={() => startAdd()}>Elegir una carpeta</button>
-          </div>
+        {configGroup ? (
+          <GroupConfig
+            key={configGroup.id}
+            group={configGroup}
+            automation={getAutomation(configGroup)}
+            summary={groupSummary(configGroup, infos)}
+            tile={groupTile(configGroup)}
+            onAutomation={(a) => updateAutomation(configGroup.id, a)}
+            onCategory={(c) => setCategory(configGroup.id, c)}
+            general={store.layout}
+            onLayout={(l) => setGroupLayout(configGroup.id, l)}
+            onEditGeneral={() => setEditingLayout(true)}
+            onRunAction={(a) => run(configGroup, [a])}
+            onOpen={() => openGroup(configGroup)}
+            onBack={showGroups}
+            onAddProject={() => startAdd(configGroup.id)}
+            onRemove={() => removeGroup(configGroup)}
+          />
+        ) : current ? (
+          <ProjectDetail
+            key={current.folder.id}
+            initialTab={current.tab}
+            group={current.group}
+            folder={current.folder}
+            info={infos[current.folder.path]}
+            icon={icons[current.folder.path]}
+            summary={folderSummary(infos[current.folder.path])}
+            automation={getAutomation(current.group)}
+            onAutomation={(a) => updateAutomation(current.group.id, a)}
+            onTasks={(t) => updateTasks(current.group.id, current.folder.id, t)}
+            onRunAction={(a) => run(current.group, [a])}
+            onOpen={() => openGroup(current.group, current.folder.id)}
+            onBack={showGroups}
+            onRemove={() => removeFolder(current.group, current.folder)}
+            onError={setError}
+          />
         ) : (
-          <div className="list">
-            {visible.map((g) => {
-              const sum = groupSummary(g, infos);
-              const expanded = open === g.id;
-              const icon = g.folders.map((f) => icons[f.path]).find(Boolean);
-              return (
-                <section key={g.id} className="row-wrap">
-                  <div className="row-line">
-                    <button className="row" aria-expanded={expanded} onClick={() => setOpen(expanded ? null : g.id)}>
-                      <span className="tile">{icon ? <img src={icon} alt="" /> : initials(g.name)}</span>
-                      <span className="row-name">
-                        <span className="row-title">{g.name}</span>
-                        <span className="muted small">{g.folders.length} {g.folders.length === 1 ? "carpeta" : "carpetas"}</span>
-                      </span>
-                      <span className="row-branch mono">{groupBranch(g, infos)}</span>
-                      <span className={`row-status tone-${sum.tone}`}>
-                        <span className="dot" aria-hidden="true" />
-                        {sum.label}
-                      </span>
-                    </button>
-                    <button className="btn-secondary" onClick={() => openGroup(g)} aria-label={`Abrir ${g.name}`}>Abrir</button>
-                  </div>
-
-                  {expanded && (
-                    <GroupPanel
-                      group={g}
-                      automation={getAutomation(g)}
-                      infos={infos}
-                      icons={icons}
-                      summarize={folderSummary}
-                      onAutomation={(a) => updateAutomation(g.id, a)}
-                      onRunAction={(a) => run(g, [a])}
-                      onOpenFolder={(fid) => openGroup(g, fid)}
-                      onRemoveFolder={(fid) => removeFolder(g.id, fid)}
-                      onAddFolder={() => startAdd(g.id)}
-                      onRemoveGroup={() => removeGroup(g)}
-                    />
+          <>
+            <div className="head">
+              <h1>{section === "all" ? "Grupos" : CATEGORY_LABEL[section]}</h1>
+              <div className="head-tools">
+                <div className="search-box">
+                  <IconSearch size={15} />
+                  <label className="sr-only" htmlFor="buscar">Buscar grupo o proyecto</label>
+                  <input id="buscar" className="search" type="text" placeholder="Buscar" value={query} onChange={(e) => setQuery(e.target.value)} />
+                  {query && (
+                    <IconButton label="Limpiar búsqueda" tip={false} className="search-clear" onClick={() => setQuery("")}>
+                      <IconX size={13} />
+                    </IconButton>
                   )}
-                </section>
-              );
-            })}
-            {loaded && visible.length === 0 && <p className="muted empty-inline">No hay proyectos que coincidan.</p>}
-          </div>
+                </div>
+                <button className="btn-primary" onClick={() => startAdd()}>
+                  <IconPlus size={15} />
+                  Agregar proyecto
+                </button>
+              </div>
+            </div>
+
+            <Tabs items={FILTERS} value={filter} onChange={setFilter} label="Filtro">
+              <div className="view-toggle" role="group" aria-label="Ver proyectos como">
+                {(["list", "cards"] as const).map((v) => (
+                  <button
+                    key={v}
+                    className={view === v ? "seg-btn active" : "seg-btn"}
+                    aria-pressed={view === v}
+                    aria-label={v === "list" ? "Lista" : "Tarjetas"}
+                    data-tip={v === "list" ? "Lista" : "Tarjetas"}
+                    onClick={() => changeView(v)}
+                  >
+                    {v === "list" ? <IconList /> : <IconGrid />}
+                  </button>
+                ))}
+              </div>
+            </Tabs>
+
+            {loaded && store.groups.length === 0 ? (
+              <div className="empty">
+                <span className="empty-icon"><IconFolderPlus size={22} /></span>
+                <h2>Todavía no hay proyectos</h2>
+                <p>Agregá carpetas para agruparlas y abrirlas juntas con su editor, terminales y navegador.</p>
+                <button className="btn-primary" onClick={() => startAdd()}>
+                  <IconPlus size={15} />
+                  Agregar proyecto
+                </button>
+              </div>
+            ) : (
+              <div className="list">
+                {visible.map((g, i) => (
+                  <GroupSection
+                    key={g.id}
+                    group={g}
+                    index={i}
+                    // Al buscar se despliegan todos los grupos que coinciden.
+                    expanded={q !== "" || expanded.has(g.id)}
+                    view={view}
+                    infos={infos}
+                    icons={icons}
+                    summary={groupSummary(g, infos)}
+                    claude={topState(sessionsOf(g, claudeSessions))}
+                    branch={groupBranch(g, infos)}
+                    summarize={folderSummary}
+                    onToggle={() => toggleGroup(g.id)}
+                    onOpen={(fid) => openGroup(g, fid)}
+                    onView={(fid, tab) => showProject(g.id, fid, tab)}
+                    onConfigure={() => showGroupConfig(g.id)}
+                    onAddProject={() => startAdd(g.id)}
+                    onRemove={() => removeGroup(g)}
+                    morphId={morphId}
+                    showCategory={section === "all"}
+                  />
+                ))}
+                {loaded && visible.length === 0 && (
+                  <p className="muted empty-inline">
+                    {section !== "all" && !q && filter === "todos"
+                      ? `Todavía no hay grupos en ${CATEGORY_LABEL[section]}. Elegí la categoría desde la configuración de un grupo.`
+                      : "No hay grupos que coincidan."}
+                  </p>
+                )}
+              </div>
+            )}
+          </>
         )}
       </main>
 
@@ -318,6 +576,16 @@ export default function App() {
           onConfirm={confirmAdd}
           onCancel={() => setPending(null)}
         />
+      )}
+      {editingLayout && (
+        <LayoutDialog
+          value={store.layout ?? DEFAULT_LAYOUT}
+          onChange={setGlobalLayout}
+          onClose={() => setEditingLayout(false)}
+        />
+      )}
+      {connecting && (
+        <ClaudeConnect onClose={() => setConnecting(false)} onChange={(s) => setClaudeConnected(s.installed)} />
       )}
     </div>
   );

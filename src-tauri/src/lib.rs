@@ -5,9 +5,14 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-use tauri::Manager;
 
 mod actions;
+mod browser;
+mod claude;
+mod dock;
+mod layout;
+mod store;
+mod tray;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -54,6 +59,196 @@ async fn git_info(path: String) -> GitInfo {
         .and_then(|s| s.trim().parse().ok())
         .unwrap_or(0);
     GitInfo { is_repo, branch, changes, ahead }
+}
+
+// ---------- Detalle del repositorio ----------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Commit {
+    hash: String,
+    subject: String,
+    author: String,
+    date: String,
+}
+
+/// Lo que se puede saber de una carpeta leyendo solo el disco (sin red).
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct RepoDetails {
+    is_repo: bool,
+    remote: Option<String>,
+    upstream: Option<String>,
+    behind: u32,
+    commit_count: u32,
+    first_commit: Option<String>,
+    last_tag: Option<String>,
+    branches: Vec<String>,
+    contributors: u32,
+    recent: Vec<Commit>,
+    stack: Vec<String>,
+    package_manager: Option<String>,
+    version: Option<String>,
+    description: Option<String>,
+    scripts: Vec<String>,
+}
+
+const FRAMEWORKS: &[(&str, &str)] = &[
+    ("react", "React"),
+    ("next", "Next.js"),
+    ("vue", "Vue"),
+    ("svelte", "Svelte"),
+    ("@angular/core", "Angular"),
+    ("astro", "Astro"),
+    ("vite", "Vite"),
+    ("@tauri-apps/api", "Tauri"),
+    ("electron", "Electron"),
+    ("express", "Express"),
+    ("@nestjs/core", "NestJS"),
+    ("tailwindcss", "Tailwind CSS"),
+];
+
+const MARKERS: &[(&[&str], &str)] = &[
+    (&["Cargo.toml", "src-tauri/Cargo.toml"], "Rust"),
+    (&["pyproject.toml", "requirements.txt", "setup.py"], "Python"),
+    (&["go.mod"], "Go"),
+    (&["pom.xml", "build.gradle", "build.gradle.kts"], "Java"),
+    (&["composer.json"], "PHP"),
+    (&["Gemfile"], "Ruby"),
+    (&["Dockerfile", "docker-compose.yml", "docker-compose.yaml", "compose.yaml"], "Docker"),
+];
+
+const LOCKFILES: &[(&str, &str)] = &[
+    ("pnpm-lock.yaml", "pnpm"),
+    ("yarn.lock", "yarn"),
+    ("bun.lockb", "bun"),
+    ("bun.lock", "bun"),
+    ("package-lock.json", "npm"),
+];
+
+/// Lee `key = "valor"` de la sección [package] o [project] de un TOML simple.
+fn toml_value(text: &str, key: &str) -> Option<String> {
+    let mut in_section = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_section = line == "[package]" || line == "[project]";
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            if k.trim() == key {
+                return Some(v.trim().trim_matches('"').to_string()).filter(|s| !s.is_empty());
+            }
+        }
+    }
+    None
+}
+
+fn read_manifests(root: &Path, d: &mut RepoDetails) {
+    let has = |f: &str| root.join(f).exists();
+    let mut stack: Vec<&str> = Vec::new();
+
+    if let Ok(text) = fs::read_to_string(root.join("package.json")) {
+        stack.push("Node.js");
+        if has("tsconfig.json") {
+            stack.push("TypeScript");
+        }
+        if let Ok(pkg) = serde_json::from_str::<serde_json::Value>(&text) {
+            let field = |k: &str| pkg.get(k).and_then(|v| v.as_str()).map(str::to_string).filter(|v| !v.is_empty());
+            d.version = field("version");
+            d.description = field("description");
+            if let Some(scripts) = pkg.get("scripts").and_then(|v| v.as_object()) {
+                d.scripts = scripts.keys().cloned().collect();
+            }
+            let deps: Vec<&String> = ["dependencies", "devDependencies"]
+                .iter()
+                .filter_map(|k| pkg.get(*k)?.as_object())
+                .flat_map(|o| o.keys())
+                .collect();
+            for (dep, label) in FRAMEWORKS {
+                if deps.iter().any(|x| x.as_str() == *dep) {
+                    stack.push(label);
+                }
+            }
+        }
+        d.package_manager = LOCKFILES.iter().find(|(f, _)| has(f)).map(|(_, m)| m.to_string());
+    }
+
+    for toml in ["Cargo.toml", "pyproject.toml"] {
+        if let Ok(text) = fs::read_to_string(root.join(toml)) {
+            d.version = d.version.take().or_else(|| toml_value(&text, "version"));
+            d.description = d.description.take().or_else(|| toml_value(&text, "description"));
+        }
+    }
+
+    for (files, label) in MARKERS {
+        if files.iter().any(|f| has(f)) {
+            stack.push(label);
+        }
+    }
+    let dotnet = fs::read_dir(root).into_iter().flatten().flatten().any(|e| {
+        let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+        name.ends_with(".sln") || name.ends_with(".csproj")
+    });
+    if dotnet {
+        stack.push(".NET");
+    }
+    d.stack = stack.iter().map(|s| s.to_string()).collect();
+}
+
+#[tauri::command]
+async fn repo_details(path: String) -> RepoDetails {
+    let mut d = RepoDetails::default();
+    read_manifests(Path::new(&path), &mut d);
+    d.is_repo = git(&path, &["rev-parse", "--is-inside-work-tree"]).as_deref() == Some("true");
+    if !d.is_repo {
+        return d;
+    }
+    let text = |args: &[&str]| git(&path, args).filter(|s| !s.is_empty());
+    let count = |args: &[&str]| git(&path, args).and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+
+    d.remote = text(&["remote", "get-url", "origin"]).or_else(|| {
+        let first = text(&["remote"])?.lines().next()?.to_string();
+        text(&["remote", "get-url", &first])
+    });
+    d.upstream = text(&["rev-parse", "--abbrev-ref", "@{u}"]);
+    d.behind = count(&["rev-list", "--count", "HEAD..@{u}"]);
+    d.commit_count = count(&["rev-list", "--count", "HEAD"]);
+    d.first_commit = text(&["rev-list", "--max-parents=0", "HEAD"])
+        .and_then(|h| h.lines().last().map(str::to_string))
+        .and_then(|h| text(&["log", "-1", "--format=%aI", &h]));
+    d.last_tag = text(&["describe", "--tags", "--abbrev=0"]);
+    d.branches = text(&["branch", "--format=%(refname:short)"])
+        .map(|s| s.lines().map(str::to_string).collect())
+        .unwrap_or_default();
+    d.contributors = text(&["shortlog", "-sn", "HEAD"]).map(|s| s.lines().count() as u32).unwrap_or(0);
+    d.recent = text(&["log", "-n", "5", "--format=%h%x1f%s%x1f%an%x1f%aI"])
+        .map(|s| {
+            s.lines()
+                .filter_map(|l| {
+                    let mut p = l.split('\x1f');
+                    Some(Commit {
+                        hash: p.next()?.to_string(),
+                        subject: p.next()?.to_string(),
+                        author: p.next()?.to_string(),
+                        date: p.next()?.to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    d
+}
+
+/// Abre una dirección web en el navegador predeterminado.
+#[tauri::command]
+fn open_external(url: String) -> Result<(), String> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err(format!("Dirección no válida: {url}"));
+    }
+    actions::open_url(&url).map(|_| ()).map_err(|e| e.to_string())
 }
 
 // ---------- Favicon ----------
@@ -156,36 +351,72 @@ async fn find_icon(path: String) -> Option<String> {
     Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
 }
 
-// ---------- Almacenamiento ----------
-
-fn store_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    Ok(dir.join("store.json"))
-}
-
+/// Si se abrió solo al iniciar Windows: en ese caso la app completa no se muestra (queda en la bandeja).
 #[tauri::command]
-fn load_store(app: tauri::AppHandle) -> Result<String, String> {
-    let path = store_path(&app)?;
-    Ok(fs::read_to_string(path).unwrap_or_else(|_| r#"{"groups":[]}"#.to_string()))
-}
-
-#[tauri::command]
-fn save_store(app: tauri::AppHandle, data: String) -> Result<(), String> {
-    fs::write(store_path(&app)?, data).map_err(|e| e.to_string())
+fn started_hidden() -> bool {
+    std::env::args().any(|a| a == tray::AUTOSTART_ARG)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Una sola copia: abrirla de nuevo muestra la que ya está. En desarrollo no, para poder usarla al lado de la
+    // versión instalada.
+    #[cfg(not(debug_assertions))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| tray::restore(app)));
+    builder
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .level(log::LevelFilter::Info)
+                .max_file_size(2_000_000)
+                .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(5))
+                .build(),
+        )
+        .plugin(tauri_plugin_autostart::Builder::new().arg(tray::AUTOSTART_ARG).build())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             git_info,
+            repo_details,
+            open_external,
             find_icon,
-            load_store,
-            save_store,
-            actions::run_actions
+            store::load_store,
+            store::save_store,
+            started_hidden,
+            actions::run_actions,
+            dock::set_mode,
+            dock::dock_layout,
+            claude::claude_sessions,
+            claude::claude_ack,
+            claude::claude_hooks,
+            claude::claude_connect,
+            layout::track_windows,
+            layout::active_groups,
+            layout::focus_group,
+            layout::front_group
         ])
-        .run(tauri::generate_context!())
-        .expect("error al iniciar CodeHub");
+        .manage(claude::Sessions::default())
+        .setup(|app| {
+            log::info!("CodeHub {} iniciado", app.package_info().version);
+            claude::listen(app.handle().clone());
+            layout::watch(app.handle().clone());
+            dock::watch_fullscreen(app.handle().clone());
+            tray::create(app.handle())?;
+            Ok(())
+        })
+        // Cerrar la ventana la manda a la bandeja; para salir está «Salir» en el ícono de la bandeja.
+        .on_window_event(|win, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = win.hide();
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error al iniciar CodeHub")
+        // La franja de la barra fija queda reservada hasta que se libera: salir por donde sea la tiene que soltar.
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                log::info!("CodeHub cerrado");
+                dock::release(app);
+            }
+        });
 }

@@ -1,0 +1,479 @@
+//! Ventanas de cada grupo: al abrirlo, CodeHub busca las ventanas que aparecen (VS Code, Windows Terminal, la
+//! ventana nueva del navegador), las acomoda en las zonas de la disposición elegida y las recuerda para poder traerlas al frente.
+
+use serde::Deserialize;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{LazyLock, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+use tauri::{AppHandle, Emitter, Manager};
+
+/// Una zona como fracción del área libre de la pantalla (0 a 1).
+#[derive(Deserialize, Clone, Copy)]
+pub struct Frac {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+/// Dónde va cada tipo de ventana. Sin zona, la ventana no se mueve.
+#[derive(Deserialize, Clone, Default)]
+pub struct Zones {
+    editor: Option<Frac>,
+    browser: Option<Frac>,
+    terminal: Option<Frac>,
+}
+
+/// Cómo reconocer las ventanas de un grupo por su título.
+#[derive(Deserialize, Clone, Default)]
+pub struct Track {
+    /// Carpetas o workspace que muestra VS Code en el título.
+    editors: Vec<String>,
+    /// Títulos de las terminales de Windows Terminal.
+    terminals: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Role {
+    Editor,
+    Browser,
+    Terminal,
+}
+
+/// Ventanas conocidas de cada grupo (los HWND como número, para poder compartirlos entre hilos).
+static TRACKED: LazyLock<Mutex<HashMap<String, Vec<(Role, isize)>>>> = LazyLock::new(Default::default);
+static ACTIVE: LazyLock<Mutex<Vec<String>>> = LazyLock::new(Default::default);
+/// El grupo de la ventana que está adelante, si es de alguno.
+static FRONT: Mutex<Option<String>> = Mutex::new(None);
+
+const EDITORS: &[&str] = &["code.exe", "code - insiders.exe", "cursor.exe", "windsurf.exe", "vscodium.exe"];
+const BROWSERS: &[&str] = &[
+    "chrome.exe", "msedge.exe", "brave.exe", "vivaldi.exe", "opera.exe", "chromium.exe", "thorium.exe", "arc.exe",
+    "firefox.exe", "zen.exe", "librewolf.exe", "floorp.exe", "waterfox.exe",
+];
+const TERMINALS: &[&str] = &["windowsterminal.exe"];
+
+/// VS Code arma el título como «archivo - carpeta - Visual Studio Code»: alcanza con que una parte coincida.
+fn title_has(title: &str, names: &[String]) -> bool {
+    title.split(" - ").map(str::trim).any(|part| names.iter().any(|n| part.eq_ignore_ascii_case(n.trim())))
+}
+
+fn role_of(exe: &str, title: &str, track: &Track) -> Option<Role> {
+    if EDITORS.contains(&exe) && title_has(title, &track.editors) {
+        Some(Role::Editor)
+    } else if TERMINALS.contains(&exe) && title_has(title, &track.terminals) {
+        Some(Role::Terminal)
+    } else {
+        None
+    }
+}
+
+fn zone(zones: &Option<Zones>, role: Role) -> Option<Frac> {
+    let z = zones.as_ref()?;
+    match role {
+        Role::Editor => z.editor,
+        Role::Browser => z.browser,
+        Role::Terminal => z.terminal,
+    }
+}
+
+/// Área libre (sin barra de tareas ni barra fija) del monitor donde está CodeHub, en píxeles físicos.
+fn area(app: &AppHandle) -> Option<(i32, i32, i32, i32)> {
+    let dock = app.get_webview_window("dock").filter(|d| d.is_visible().unwrap_or(false));
+    let win = dock.or_else(|| app.get_webview_window("main"))?;
+    let monitor = win.current_monitor().ok().flatten().or_else(|| win.primary_monitor().ok().flatten())?;
+    let a = monitor.work_area();
+    Some((a.position.x, a.position.y, a.size.width as i32, a.size.height as i32))
+}
+
+fn rect(app: &AppHandle, f: Frac) -> Option<(i32, i32, i32, i32)> {
+    let (ax, ay, aw, ah) = area(app)?;
+    // Bordes redondeados por separado, para que zonas vecinas no dejen huecos de un píxel.
+    let edge = |start: i32, size: i32, from: f64| start + (from * size as f64).round() as i32;
+    let (x0, x1) = (edge(ax, aw, f.x), edge(ax, aw, f.x + f.w));
+    let (y0, y1) = (edge(ay, ah, f.y), edge(ay, ah, f.y + f.h));
+    Some((x0, y0, x1 - x0, y1 - y0))
+}
+
+fn place_in(app: &AppHandle, hwnd: isize, f: Option<Frac>) {
+    if let Some(r) = f.and_then(|f| rect(app, f)) {
+        win::place(hwnd, r);
+    }
+}
+
+fn record(group: &str, role: Role, hwnd: isize) {
+    if let Ok(mut map) = TRACKED.lock() {
+        let list = map.entry(group.to_string()).or_default();
+        if !list.iter().any(|(_, h)| *h == hwnd) {
+            list.push((role, hwnd));
+        }
+    }
+}
+
+/// Ventanas vivas de un grupo (descarta las que se cerraron).
+fn alive(group: &str) -> Vec<(Role, isize)> {
+    let Ok(mut map) = TRACKED.lock() else { return Vec::new() };
+    let Some(list) = map.get_mut(group) else { return Vec::new() };
+    list.retain(|(_, h)| win::alive(*h));
+    list.clone()
+}
+
+/// Después de abrir un grupo: durante un rato, cada ventana nueva de VS Code o Windows Terminal que coincida se
+/// acomoda en su zona (una sola vez) y queda asociada al grupo. VS Code puede tardar varios segundos en abrir.
+pub fn after_launch(app: AppHandle, group: String, track: Track, zones: Option<Zones>) {
+    if track.editors.is_empty() && track.terminals.is_empty() {
+        return;
+    }
+    thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(45);
+        let mut done: HashSet<isize> = HashSet::new();
+        while Instant::now() < deadline {
+            for w in win::list() {
+                let Some(role) = role_of(&w.exe, &w.title, &track) else { continue };
+                if done.insert(w.hwnd) {
+                    log::info!("Ventana {role:?} del grupo {group}: «{}» ({})", w.title, w.exe);
+                    record(&group, role, w.hwnd);
+                    place_in(&app, w.hwnd, zone(&zones, role));
+                    refresh(&app);
+                }
+            }
+            thread::sleep(Duration::from_millis(600));
+        }
+    });
+}
+
+/// Las ventanas abiertas ahora, para reconocer después cuál es nueva.
+pub fn snapshot() -> HashSet<isize> {
+    win::list().into_iter().map(|w| w.hwnd).collect()
+}
+
+/// Después de abrir una dirección: la ventana nueva de `exe` (el navegador predeterminado) que no estaba en
+/// `before`. Si el navegador no se conoce, o la abrió como pestaña, la del navegador que quedó adelante.
+pub fn after_browser(app: AppHandle, group: String, zones: Option<Zones>, before: HashSet<isize>, exe: Option<String>) {
+    thread::spawn(move || {
+        let is_browser = |w: &win::Win| exe.as_deref().map_or(BROWSERS.contains(&w.exe.as_str()), |e| w.exe == e);
+        let deadline = Instant::now() + Duration::from_secs(12);
+        let mut found = None;
+        while found.is_none() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(400));
+            found = win::list().into_iter().find(|w| !before.contains(&w.hwnd) && is_browser(w)).map(|w| w.hwnd);
+        }
+        let found = found.or_else(|| {
+            let list = win::list();
+            let front = win::foreground();
+            list.iter().find(|w| w.hwnd == front && is_browser(w)).or_else(|| list.iter().find(|w| is_browser(w))).map(|w| w.hwnd)
+        });
+        if let Some(hwnd) = found {
+            record(&group, Role::Browser, hwnd);
+            place_in(&app, hwnd, zone(&zones, Role::Browser));
+            refresh(&app);
+        }
+    });
+}
+
+/// Avisa a las ventanas de CodeHub qué grupos tienen ventanas abiertas, si cambió.
+fn refresh(app: &AppHandle) {
+    let mut now: Vec<String> = {
+        let Ok(map) = TRACKED.lock() else { return };
+        map.keys().cloned().collect()
+    };
+    now.retain(|g| !alive(g).is_empty());
+    now.sort();
+    if let Ok(mut prev) = ACTIVE.lock() {
+        if *prev != now {
+            *prev = now.clone();
+            let _ = app.emit("codehub-active", now);
+        }
+    }
+}
+
+/// Avisa qué grupo tiene la ventana de adelante. Mientras se usa CodeHub (el dock), queda el último.
+fn refresh_front(app: &AppHandle) {
+    let fg = win::foreground();
+    if fg == 0 || win::pid(fg) == std::process::id() {
+        return;
+    }
+    let now = TRACKED.lock().ok().and_then(|map| {
+        map.iter().find(|(_, list)| list.iter().any(|(_, h)| *h == fg)).map(|(g, _)| g.clone())
+    });
+    if let Ok(mut prev) = FRONT.lock() {
+        if *prev != now {
+            *prev = now.clone();
+            let _ = app.emit("codehub-front", now);
+        }
+    }
+}
+
+/// Sigue qué grupo está al frente y, cada tanto, si se cerraron ventanas (para apagar el indicador de activo).
+pub fn watch(app: AppHandle) {
+    thread::spawn(move || {
+        for tick in 0u64.. {
+            thread::sleep(Duration::from_millis(400));
+            refresh_front(&app);
+            if tick % 5 == 0 {
+                refresh(&app);
+            }
+        }
+    });
+}
+
+#[tauri::command]
+pub fn front_group() -> Option<String> {
+    FRONT.lock().ok().and_then(|f| f.clone())
+}
+
+#[derive(Deserialize)]
+pub struct GroupTrack {
+    id: String,
+    track: Track,
+}
+
+/// Reconoce ventanas que ya estaban abiertas (por ejemplo, al iniciar CodeHub con VS Code abierto).
+#[tauri::command]
+pub fn track_windows(app: AppHandle, groups: Vec<GroupTrack>) -> Vec<String> {
+    for w in win::list() {
+        for g in &groups {
+            if let Some(role) = role_of(&w.exe, &w.title, &g.track) {
+                record(&g.id, role, w.hwnd);
+            }
+        }
+    }
+    refresh(&app);
+    active_groups()
+}
+
+#[tauri::command]
+pub fn active_groups() -> Vec<String> {
+    ACTIVE.lock().map(|a| a.clone()).unwrap_or_default()
+}
+
+/// Trae al frente las ventanas del grupo (y las vuelve a acomodar si hay disposición). VS Code queda con el foco.
+/// Devuelve false si el grupo no tiene ventanas abiertas.
+#[tauri::command]
+pub fn focus_group(app: AppHandle, group: String, zones: Option<Zones>) -> bool {
+    let mut list = alive(&group);
+    if list.is_empty() {
+        refresh(&app);
+        return false;
+    }
+    // El editor al final: es el que recibe el foco.
+    list.sort_by_key(|(r, _)| *r == Role::Editor);
+    let last = list.len() - 1;
+    for (i, (role, hwnd)) in list.iter().enumerate() {
+        win::restore(*hwnd);
+        place_in(&app, *hwnd, zone(&zones, *role));
+        if i == last {
+            win::focus(*hwnd);
+        } else {
+            win::raise(*hwnd);
+        }
+    }
+    true
+}
+
+#[cfg(windows)]
+mod win {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, HWND, LPARAM, RECT},
+        Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS},
+        System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION},
+        UI::WindowsAndMessaging::{
+            EnumWindows, GetForegroundWindow, GetWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+            IsIconic, IsWindow, IsWindowVisible, IsZoomed, SetForegroundWindow, SetWindowPos, ShowWindow, GW_OWNER,
+            HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE,
+        },
+    };
+
+    pub struct Win {
+        pub hwnd: isize,
+        pub title: String,
+        /// Nombre del ejecutable en minúsculas, por ejemplo «code.exe».
+        pub exe: String,
+    }
+
+    fn h(hwnd: isize) -> HWND {
+        hwnd as HWND
+    }
+
+    fn exe_of(hwnd: HWND) -> String {
+        let mut pid = 0u32;
+        // SAFETY: llamadas Win32 con punteros a variables locales; el handle se cierra al terminar.
+        unsafe {
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return String::new();
+            }
+            let mut buf = [0u16; 1024];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut len) != 0;
+            CloseHandle(process);
+            if !ok {
+                return String::new();
+            }
+            let path = String::from_utf16_lossy(&buf[..len as usize]);
+            path.rsplit('\\').next().unwrap_or_default().to_ascii_lowercase()
+        }
+    }
+
+    unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> i32 {
+        // SAFETY: `data` es el puntero al Vec que pasa `list`, vivo durante EnumWindows.
+        let out = unsafe { &mut *(data as *mut Vec<isize>) };
+        out.push(hwnd as isize);
+        1
+    }
+
+    /// Ventanas de primer nivel visibles y con título, en orden de adelante hacia atrás.
+    pub fn list() -> Vec<Win> {
+        let mut handles: Vec<isize> = Vec::new();
+        // SAFETY: `collect` solo agrega al Vec, que vive hasta que EnumWindows vuelve.
+        unsafe { EnumWindows(Some(collect), &mut handles as *mut Vec<isize> as LPARAM) };
+        handles
+            .into_iter()
+            .filter_map(|hwnd| {
+                let w = h(hwnd);
+                // SAFETY: consultas de solo lectura sobre una ventana recién enumerada.
+                unsafe {
+                    if IsWindowVisible(w) == 0 || !GetWindow(w, GW_OWNER).is_null() {
+                        return None;
+                    }
+                    // Las «encubiertas» (otro escritorio virtual, apps suspendidas) no se ven.
+                    let mut cloaked = 0u32;
+                    DwmGetWindowAttribute(w, DWMWA_CLOAKED as u32, &mut cloaked as *mut u32 as *mut _, 4);
+                    if cloaked != 0 {
+                        return None;
+                    }
+                    let mut buf = [0u16; 512];
+                    let n = GetWindowTextW(w, buf.as_mut_ptr(), buf.len() as i32);
+                    if n <= 0 {
+                        return None;
+                    }
+                    Some(Win { hwnd, title: String::from_utf16_lossy(&buf[..n as usize]), exe: exe_of(w) })
+                }
+            })
+            .collect()
+    }
+
+    pub fn foreground() -> isize {
+        // SAFETY: sin argumentos.
+        unsafe { GetForegroundWindow() as isize }
+    }
+
+    pub fn pid(hwnd: isize) -> u32 {
+        let mut pid = 0u32;
+        // SAFETY: puntero a una variable local.
+        unsafe { GetWindowThreadProcessId(h(hwnd), &mut pid) };
+        pid
+    }
+
+    pub fn alive(hwnd: isize) -> bool {
+        // SAFETY: IsWindow acepta cualquier valor.
+        unsafe { IsWindow(h(hwnd)) != 0 && IsWindowVisible(h(hwnd)) != 0 }
+    }
+
+    pub fn restore(hwnd: isize) {
+        // SAFETY: operaciones sobre una ventana viva.
+        unsafe {
+            if IsIconic(h(hwnd)) != 0 {
+                ShowWindow(h(hwnd), SW_RESTORE);
+            }
+        }
+    }
+
+    /// Mueve la ventana al rectángulo, descontando el borde invisible que Windows 10/11 deja alrededor.
+    pub fn place(hwnd: isize, (x, y, w, hgt): (i32, i32, i32, i32)) {
+        let win = h(hwnd);
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+        // SAFETY: operaciones sobre una ventana viva, con punteros a variables locales.
+        unsafe {
+            if IsZoomed(win) != 0 || IsIconic(win) != 0 {
+                ShowWindow(win, SW_RESTORE);
+            }
+            SetWindowPos(win, std::ptr::null_mut(), x, y, w, hgt, flags);
+            let mut outer = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            let mut frame = outer;
+            if GetWindowRect(win, &mut outer) == 0
+                || DwmGetWindowAttribute(
+                    win,
+                    DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+                    &mut frame as *mut RECT as *mut _,
+                    std::mem::size_of::<RECT>() as u32,
+                ) != 0
+            {
+                return;
+            }
+            let (l, t) = (frame.left - outer.left, frame.top - outer.top);
+            let (r, b) = (outer.right - frame.right, outer.bottom - frame.bottom);
+            if l != 0 || t != 0 || r != 0 || b != 0 {
+                SetWindowPos(win, std::ptr::null_mut(), x - l, y - t, w + l + r, hgt + t + b, flags);
+            }
+        }
+    }
+
+    /// La pone adelante sin darle el foco (Windows no deja pasar el foco a varias ventanas seguidas).
+    pub fn raise(hwnd: isize) {
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        // SAFETY: operaciones sobre una ventana viva.
+        unsafe {
+            SetWindowPos(h(hwnd), HWND_TOPMOST, 0, 0, 0, 0, flags);
+            SetWindowPos(h(hwnd), HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+        }
+    }
+
+    pub fn focus(hwnd: isize) {
+        raise(hwnd);
+        // SAFETY: operación sobre una ventana viva.
+        unsafe { SetForegroundWindow(h(hwnd)) };
+    }
+}
+
+#[cfg(not(windows))]
+mod win {
+    pub struct Win {
+        pub hwnd: isize,
+        pub title: String,
+        pub exe: String,
+    }
+    pub fn list() -> Vec<Win> {
+        Vec::new()
+    }
+    pub fn foreground() -> isize {
+        0
+    }
+    pub fn pid(_: isize) -> u32 {
+        0
+    }
+    pub fn alive(_: isize) -> bool {
+        false
+    }
+    pub fn restore(_: isize) {}
+    pub fn place(_: isize, _: (i32, i32, i32, i32)) {}
+    pub fn raise(_: isize) {}
+    pub fn focus(_: isize) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(editors: &[&str], terminals: &[&str]) -> Track {
+        Track {
+            editors: editors.iter().map(|s| s.to_string()).collect(),
+            terminals: terminals.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn recognizes_vscode_and_terminal_titles() {
+        let t = track(&["api", "Tienda (Workspace)"], &["Tienda · api"]);
+        assert!(role_of("code.exe", "main.rs - api - Visual Studio Code", &t) == Some(Role::Editor));
+        assert!(role_of("code.exe", "● App.tsx - Tienda (Workspace) - Visual Studio Code", &t) == Some(Role::Editor));
+        assert!(role_of("windowsterminal.exe", "Tienda · api", &t) == Some(Role::Terminal));
+        // Otra carpeta que contiene el nombre, u otro programa con el mismo título, no cuentan.
+        assert!(role_of("code.exe", "main.rs - api-docs - Visual Studio Code", &t).is_none());
+        assert!(role_of("chrome.exe", "api - Google Chrome", &t).is_none());
+    }
+}

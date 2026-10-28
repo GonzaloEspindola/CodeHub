@@ -1,5 +1,7 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { gitInfo } from "./api";
+import { IconFolder } from "./icons";
+import { Modal } from "./ui";
 import type { GitInfo, Group } from "./types";
 
 export type Target =
@@ -53,28 +55,22 @@ export default function AddFolderDialog({ paths, groups, defaultGroupId, onConfi
     };
   }, [paths]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onCancel();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
-
   const canSubmit =
     fresh.length > 0 && (mode === "existing" ? groupId !== "" : mode === "new" ? newName.trim() !== "" : true);
 
-  const submit = (e: React.FormEvent) => {
+  const submit = (e: React.FormEvent, close: (then: () => void) => void) => {
     e.preventDefault();
     if (!canSubmit) return;
-    onConfirm(
-      mode === "existing" ? { kind: "existing", groupId } : mode === "new" ? { kind: "new", name: newName.trim() } : { kind: "each" },
-      fresh,
-    );
+    const target: Target =
+      mode === "existing" ? { kind: "existing", groupId } : mode === "new" ? { kind: "new", name: newName.trim() } : { kind: "each" };
+    close(() => onConfirm(target, fresh));
   };
 
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
-      <form className="dialog" role="dialog" aria-modal="true" aria-labelledby={`${id}-t`} onSubmit={submit}>
-        <h2 id={`${id}-t`}>{paths.length === 1 ? "Agregar carpeta" : `Agregar ${paths.length} carpetas`}</h2>
+    <Modal labelledBy={`${id}-t`} onClose={onCancel}>
+      {(close) => (
+      <form className="dialog-form" onSubmit={(e) => submit(e, close)}>
+        <h2 id={`${id}-t`}>{paths.length === 1 ? "Agregar proyecto" : `Agregar ${paths.length} proyectos`}</h2>
 
         <ul className="path-list">
           {paths.map((p) => {
@@ -82,6 +78,7 @@ export default function AddFolderDialog({ paths, groups, defaultGroupId, onConfi
             const info = infos[p];
             return (
               <li key={p} className="path-item">
+                <span className="path-icon"><IconFolder size={16} /></span>
                 <div className="path-main">
                   <div className="mono path-name">{baseName(p)}</div>
                   <div className="mono muted path" title={p}>{p}</div>
@@ -112,7 +109,7 @@ export default function AddFolderDialog({ paths, groups, defaultGroupId, onConfi
         </ul>
 
         {fresh.length === 0 ? (
-          <div className="notice" role="alert">Todas las carpetas elegidas ya están agregadas.</div>
+          <div className="notice" role="alert">Todos los proyectos elegidos ya están agregados.</div>
         ) : (
           <fieldset className="field-group">
             <legend>Grupo</legend>
@@ -153,8 +150,8 @@ export default function AddFolderDialog({ paths, groups, defaultGroupId, onConfi
               <div className="choice">
                 <label className="radio">
                   <input type="radio" name={`${id}-m`} checked={mode === "each"} onChange={() => setMode("each")} />
-                  Un grupo por cada carpeta
-                  <span className="muted small">cada una queda como proyecto separado</span>
+                  Un grupo por cada proyecto
+                  <span className="muted small">cada uno queda en su propio grupo</span>
                 </label>
               </div>
             )}
@@ -162,12 +159,13 @@ export default function AddFolderDialog({ paths, groups, defaultGroupId, onConfi
         )}
 
         <div className="actions">
-          <button type="button" className="link" onClick={onCancel}>Cancelar</button>
+          <button type="button" className="btn-ghost" onClick={() => close()}>Cancelar</button>
           <button type="submit" className="btn-primary" disabled={!canSubmit}>
             {fresh.length > 1 ? `Agregar ${fresh.length}` : "Agregar"}
           </button>
         </div>
       </form>
-    </div>
+      )}
+    </Modal>
   );
 }

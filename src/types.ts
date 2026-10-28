@@ -1,7 +1,25 @@
+/** Un proyecto: una carpeta del disco dentro de un grupo. */
 export interface Folder {
   id: string;
   name: string;
   path: string;
+  /** Tablero de tareas del proyecto; el orden del arreglo es el orden dentro de cada columna. */
+  tasks?: Task[];
+}
+
+export type TaskStatus = "todo" | "doing" | "done";
+
+export interface Task {
+  id: string;
+  title: string;
+  notes: string;
+  status: TaskStatus;
+  /** ISO 8601. */
+  createdAt: string;
+}
+
+export function newTask(title: string, status: TaskStatus = "todo"): Task {
+  return { id: crypto.randomUUID(), title, notes: "", status, createdAt: new Date().toISOString() };
 }
 
 export type ActionKind = "editor" | "terminal" | "command" | "url";
@@ -23,17 +41,58 @@ export interface ActionCfg {
   host: TerminalHost;
 }
 
+export interface ClaudeChat {
+  enabled: boolean;
+  /** Mensaje inicial del chat; vacío = sin mensaje. */
+  prompt: string;
+}
+
 export interface Automation {
+  /** Acciones de cada proyecto (se ejecutan al abrir el proyecto o el grupo). */
   actions: ActionCfg[];
   /** Abrir las carpetas de VS Code juntas en una sola ventana. Por defecto sí. */
   joinFolders?: boolean;
+  /** Abrir un chat de Claude Code en la ventana del grupo. Solo al abrir el grupo. */
+  claudeChat?: ClaudeChat;
+  /** Acciones del grupo, que no son de ningún proyecto: `folderId` indica en qué carpeta corren. Solo al abrir el grupo. */
+  groupActions?: ActionCfg[];
 }
 
+export interface Summary {
+  label: string;
+  tone: "ok" | "warn" | "info" | "none";
+}
+
+export type Category = "work" | "personal";
+
+export const CATEGORY_LABEL: Record<Category, string> = {
+  work: "Trabajo",
+  personal: "Personal",
+};
+
+/** Un grupo de proyectos que se abren juntos. */
 export interface Group {
   id: string;
   name: string;
   folders: Folder[];
   automation?: Automation;
+  /** Sin categoría solo aparece en «Todos». */
+  category?: Category;
+  /** Disposición de ventanas propia; sin esto se usa la general. */
+  layout?: WindowLayout;
+}
+
+/** Tipos de ventana que CodeHub sabe acomodar. */
+export type WindowRole = "editor" | "browser" | "terminal";
+
+export type LayoutTemplate = "cols-2" | "wide-left" | "main-stack" | "cols-3" | "grid-4";
+
+/** Cómo se reparte la pantalla al abrir un grupo: una plantilla y en qué zona va cada tipo de ventana. */
+export interface WindowLayout {
+  enabled: boolean;
+  template: LayoutTemplate;
+  /** Índice de la zona de cada tipo de ventana; sin zona, no se mueve. */
+  zones: Partial<Record<WindowRole, number>>;
 }
 
 export const ACTION_LABEL: Record<ActionKind, string> = {
@@ -102,6 +161,8 @@ export function terminalTitle(group: Group, a: Pick<ActionCfg, "name" | "folderI
 
 export interface Store {
   groups: Group[];
+  /** Disposición de ventanas general, para los grupos que no tienen una propia. */
+  layout?: WindowLayout;
 }
 
 export interface GitInfo {
@@ -109,4 +170,32 @@ export interface GitInfo {
   branch: string;
   changes: number;
   ahead: number;
+}
+
+export interface Commit {
+  hash: string;
+  subject: string;
+  author: string;
+  /** ISO 8601. */
+  date: string;
+}
+
+/** Lo que se lee del repositorio local y de los manifiestos del proyecto, sin red. */
+export interface RepoDetails {
+  isRepo: boolean;
+  remote: string | null;
+  upstream: string | null;
+  /** Commits del remoto que faltan bajar, según el último fetch. */
+  behind: number;
+  commitCount: number;
+  firstCommit: string | null;
+  lastTag: string | null;
+  branches: string[];
+  contributors: number;
+  recent: Commit[];
+  stack: string[];
+  packageManager: string | null;
+  version: string | null;
+  description: string | null;
+  scripts: string[];
 }
