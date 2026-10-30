@@ -5,6 +5,8 @@ los pasa a la versión nueva y ese texto es el que se ve al actualizar.
 
 ## [Sin publicar]
 
+## [1.1.1] - 2026-10-30
+
 - «Tus datos»: la versión instalada y la de desarrollo comparten los datos; copia automática diaria (se guardan 30); carpeta de datos a elección, por ejemplo de OneDrive o Google Drive para tenerlos en la nube; si el archivo cambia desde afuera, CodeHub recarga.
 
 ## [1.1.0] - 2026-10-30
