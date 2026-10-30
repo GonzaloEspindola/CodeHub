@@ -963,3 +963,17 @@ html.toast body { user-select: none; }
 .notify-row { display: flex; align-items: center; gap: 12px; min-height: 32px; font-size: 13px; }
 .notify-row > span:first-child { flex: 1; }
 .notify-test { display: flex; gap: 6px; }
+
+/* ---------- Tus datos ---------- */
+
+.data-rows { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.data-row { display: flex; align-items: center; gap: 12px; min-height: 46px; padding: 6px 8px 6px 14px; font-size: 13px; }
+.data-row + .data-row { border-top: 1px solid var(--line); }
+.data-label { width: 64px; flex: none; color: var(--muted); font-size: 12px; }
+.data-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.data-value.mono { font-size: 12px; direction: rtl; text-align: left; }
+.data-hint { margin: 0; line-height: 1.6; }
+.data-cloud { display: flex; flex-direction: column; gap: 8px; padding-top: 16px; border-top: 1px solid var(--line); }
+.data-cloud h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.data-cloud p { margin: 0; line-height: 1.6; }
+.data-actions { display: flex; gap: 8px; margin-top: 4px; }

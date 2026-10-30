@@ -83,3 +83,30 @@ export function sealSecret(text: string): Promise<string> {
 export function openSecret(sealed: string): Promise<string> {
   return invoke<string>("open_secret", { sealed });
 }
+
+export interface DataLocation {
+  dir: string;
+  /** Si es la carpeta de siempre (y no una elegida). */
+  default: boolean;
+  backups: number;
+  /** AAAA-MM-DD de la última copia diaria. */
+  lastBackup: string | null;
+}
+
+export function dataLocation(): Promise<DataLocation> {
+  return invoke<DataLocation>("data_location");
+}
+
+/** null = volver a la carpeta de siempre. */
+export function setDataLocation(dir: string | null): Promise<DataLocation> {
+  return invoke<DataLocation>("set_data_location", { dir });
+}
+
+export function openDataDir(): Promise<void> {
+  return invoke("open_data_dir");
+}
+
+export async function pickFolder(title: string): Promise<string | null> {
+  const picked = await open({ directory: true, multiple: false, title });
+  return typeof picked === "string" ? picked : null;
+}

@@ -6,13 +6,14 @@ import { STORE_CHANGED, findIcon, gitInfo, loadStore, pickFolders, saveStore } f
 import AddFolderDialog, { type Target } from "./AddFolderDialog";
 import { ackClaude, claudeHooks, sessionsOf, topState, useClaudeSessions } from "./claude";
 import ClaudeConnect from "./ClaudeConnect";
+import DataDialog from "./DataDialog";
 import { addFolders } from "./groups";
 import { useUpdate } from "./update";
 import { LayoutDialog } from "./LayoutEditor";
 import { DEFAULT_LAYOUT } from "./layout";
 import GroupConfig from "./GroupConfig";
 import GroupSection, { type View } from "./GroupSection";
-import { IconAlert, IconBriefcase, IconDock, IconDownload, IconFolderPlus, IconHome, IconGrid, IconLayers, IconList, IconPlus, IconLayout, IconSearch, IconSparkles, IconX } from "./icons";
+import { IconAlert, IconBriefcase, IconDock, IconDownload, IconFolder, IconFolderPlus, IconHome, IconGrid, IconLayers, IconList, IconPlus, IconLayout, IconSearch, IconSparkles, IconX } from "./icons";
 import ProjectDetail, { type Tab } from "./ProjectDetail";
 import Tabs from "./Tabs";
 import { launch, launchGroup, rememberMode, savedMode, setMode, startedHidden, type Mode } from "./launch";
@@ -108,6 +109,7 @@ export default function App() {
   const claudeSessions = useClaudeSessions();
   const [claudeConnected, setClaudeConnected] = useState<boolean | null>(null);
   const [connecting, setConnecting] = useState(false);
+  const [editingData, setEditingData] = useState(false);
   const [editingLayout, setEditingLayout] = useState(false);
   const update = useUpdate();
   /** Si el modo trabajo (el dock) está activo; puede estarlo con la app abierta al lado. */
@@ -461,6 +463,10 @@ export default function App() {
             />
           )}
         </button>
+        <button className="nav-item" onClick={() => setEditingData(true)}>
+          <IconFolder size={16} />
+          Tus datos
+        </button>
         <button
           className={mode === "work" ? "nav-item work-mode on" : "nav-item work-mode"}
           aria-pressed={mode === "work"}
@@ -627,6 +633,7 @@ export default function App() {
           onClose={() => setEditingLayout(false)}
         />
       )}
+      {editingData && <DataDialog onClose={() => setEditingData(false)} />}
       {connecting && (
         <ClaudeConnect onClose={() => setConnecting(false)} onChange={(s) => setClaudeConnected(s.installed)} />
       )}

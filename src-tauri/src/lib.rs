@@ -387,6 +387,9 @@ pub fn run() {
             find_icon,
             store::load_store,
             store::save_store,
+            store::data_location,
+            store::set_data_location,
+            store::open_data_dir,
             started_hidden,
             update::check_update,
             update::pending_update,
@@ -423,6 +426,7 @@ pub fn run() {
             snap::start(app.handle());
             hotkeys::start(app.handle());
             notify::start(app.handle());
+            store::watch(app.handle().clone());
             Ok(())
         })
         // Cerrar la ventana la manda a la bandeja; para salir está «Salir» en el ícono de la bandeja.

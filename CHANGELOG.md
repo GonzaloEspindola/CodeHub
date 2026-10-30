@@ -5,6 +5,10 @@ los pasa a la versión nueva y ese texto es el que se ve al actualizar.
 
 ## [Sin publicar]
 
+- «Tus datos»: la versión instalada y la de desarrollo comparten los datos; copia automática diaria (se guardan 30); carpeta de datos a elección, por ejemplo de OneDrive o Google Drive para tenerlos en la nube; si el archivo cambia desde afuera, CodeHub recarga.
+
+## [1.1.0] - 2026-10-30
+
 - Pestaña «Notas» en cada proyecto: notas con fecha de creación y credenciales (usuario, clave o token, dirección) guardadas cifradas con tu usuario de Windows.
 - Dock en tres secciones: «Ahora» (abiertos), «Tareas» (con tareas abiertas, primero los que tienen algo en curso) y «Otros», que se puede plegar.
 - Atajos globales: Ctrl+Alt+1…9 trae al frente el grupo abierto número N; Ctrl+Alt+0 vuelve al que estaba antes.
