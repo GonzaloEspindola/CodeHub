@@ -80,10 +80,18 @@ export function rememberMode(mode: Mode): void {
   remember(MODE_KEY, mode);
 }
 
-/** Cambia entre la app completa y el modo trabajo (el dock), y lo recuerda para el próximo inicio. */
-export function setMode(mode: Mode): Promise<void> {
+/**
+ * Activa o apaga el modo trabajo (el dock) y lo recuerda para el próximo inicio. Al activarlo se oculta la app
+ * completa, salvo con `hideApp: false`; al apagarlo se muestra.
+ */
+export function setMode(mode: Mode, { hideApp = true }: { hideApp?: boolean } = {}): Promise<void> {
   rememberMode(mode);
-  return invoke("set_mode", { mode, bar: savedDockStyle() === "bar" });
+  return invoke("set_mode", { mode, bar: savedDockStyle() === "bar", hideApp });
+}
+
+/** Muestra la app completa sin apagar el modo trabajo: el dock sigue al lado. */
+export function showApp(): Promise<void> {
+  return invoke("show_app");
 }
 
 /** Si Windows la abrió al iniciar sesión: en ese caso la app completa no se muestra (queda en la bandeja). */
@@ -99,8 +107,9 @@ export function savedDockStyle(): DockStyle {
   return recall(STYLE_KEY) === "bar" ? "bar" : "auto";
 }
 
-/** Cambia el estilo del dock (y entra al modo trabajo si no estaba). */
+/** Cambia el estilo del dock. */
 export function setDockStyle(style: DockStyle): Promise<void> {
   remember(STYLE_KEY, style);
-  return setMode("work");
+  // Cambiar el estilo desde el dock no esconde la app si estaba abierta.
+  return setMode("work", { hideApp: false });
 }

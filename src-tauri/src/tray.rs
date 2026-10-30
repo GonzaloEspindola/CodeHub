@@ -2,30 +2,53 @@
 //! vuelve a mostrar CodeHub en el modo en que estaba (y reacomoda el dock). Cerrar la ventana la manda acá; para
 //! salir está «Salir».
 
-use crate::dock;
+use crate::{dock, update};
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager,
+    AppHandle, Emitter, Manager, Wry,
 };
 use tauri_plugin_autostart::ManagerExt;
+
+/// El ítem de actualizaciones, para cambiarle el texto cuando aparece una versión nueva.
+struct UpdateItem(MenuItem<Wry>);
+
+/// «Instalar versión X» si hay una nueva; si no, «Buscar actualizaciones».
+pub fn set_update(app: &AppHandle, version: Option<&str>) {
+    if let Some(item) = app.try_state::<UpdateItem>() {
+        let text = version.map_or("Buscar actualizaciones".to_string(), |v| format!("Instalar versión {v}"));
+        let _ = item.0.set_text(text);
+    }
+}
 
 /// Con este argumento la abre Windows al iniciar sesión.
 pub const AUTOSTART_ARG: &str = "--autostart";
 
-/// Cambia de modo desde Rust y le avisa a la app, que es la que lo recuerda para el próximo inicio.
-fn show(app: &AppHandle, mode: &str) {
-    match dock::set_mode(app.clone(), mode.to_string(), dock::bar()) {
+/// Entra al modo trabajo (oculta la app completa) y le avisa a la app, que es la que lo recuerda.
+fn enter_work(app: &AppHandle) {
+    match dock::set_mode(app.clone(), "work".to_string(), dock::bar(), Some(true)) {
         Ok(()) => {
-            let _ = app.emit_to("main", "codehub-mode", mode);
+            let _ = app.emit_to("main", "codehub-mode", "work");
         }
-        Err(e) => log::error!("No se pudo mostrar CodeHub ({mode}): {e}"),
+        Err(e) => log::error!("No se pudo entrar al modo trabajo: {e}"),
     }
 }
 
-/// Vuelve a mostrar CodeHub en el modo en que estaba.
+/// Abre la app completa; si el modo trabajo está activo, el dock sigue al lado.
+fn open_app(app: &AppHandle) {
+    if let Err(e) = dock::show_app(app.clone()) {
+        log::error!("No se pudo abrir CodeHub: {e}");
+    }
+}
+
+/// Vuelve a mostrar CodeHub: en modo trabajo, reacomoda el dock (sin tocar la app); si no, abre la app.
 pub fn restore(app: &AppHandle) {
-    show(app, if dock::work() { "work" } else { "full" });
+    if !dock::work() {
+        return open_app(app);
+    }
+    if let Err(e) = dock::set_mode(app.clone(), "work".to_string(), dock::bar(), Some(false)) {
+        log::error!("No se pudo mostrar el dock: {e}");
+    }
 }
 
 fn open_logs(app: &AppHandle) {
@@ -44,9 +67,11 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let autostart = app.autolaunch().is_enabled().unwrap_or(false);
     let login = CheckMenuItem::with_id(app, "autostart", "Iniciar con Windows", true, autostart, None::<&str>)?;
     let logs = MenuItem::with_id(app, "logs", "Abrir carpeta de logs", true, None::<&str>)?;
+    let updates = MenuItem::with_id(app, "update", "Buscar actualizaciones", true, None::<&str>)?;
+    app.manage(UpdateItem(updates.clone()));
     let quit = MenuItem::with_id(app, "quit", "Salir", true, None::<&str>)?;
     let sep = || PredefinedMenuItem::separator(app);
-    let menu = Menu::with_items(app, &[&title, &sep()?, &full, &work, &sep()?, &login, &logs, &sep()?, &quit])?;
+    let menu = Menu::with_items(app, &[&title, &sep()?, &full, &work, &sep()?, &login, &updates, &logs, &sep()?, &quit])?;
 
     let toggle = login.clone();
     let mut tray = TrayIconBuilder::with_id("codehub")
@@ -54,8 +79,8 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id.as_ref() {
-            "full" => show(app, "full"),
-            "work" => show(app, "work"),
+            "full" => open_app(app),
+            "work" => enter_work(app),
             "autostart" => {
                 let auto = app.autolaunch();
                 let on = !auto.is_enabled().unwrap_or(false);
@@ -66,6 +91,18 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 let _ = toggle.set_checked(auto.is_enabled().unwrap_or(false));
             }
             "logs" => open_logs(app),
+            "update" => {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if update::pending_update().is_some() {
+                        let _ = update::install_update(app).await;
+                    } else if let Ok(None) = update::check(&app).await {
+                        if let Some(item) = app.try_state::<UpdateItem>() {
+                            let _ = item.0.set_text(format!("Estás al día ({})", app.package_info().version));
+                        }
+                    }
+                });
+            }
             "quit" => {
                 dock::release(app);
                 app.exit(0);

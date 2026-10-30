@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+import { emit } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { WindowTrack, Zones } from "./layout";
 import type { ActionKind, GitInfo, RepoDetails, Store, TerminalHost } from "./types";
@@ -13,8 +15,12 @@ export async function loadStore(): Promise<Store> {
   }
 }
 
-export function saveStore(store: Store): Promise<void> {
-  return invoke("save_store", { data: JSON.stringify(store, null, 2) });
+/** Avisa a las demás ventanas (la app y el dock) que lo guardado cambió; el valor es la ventana que guardó. */
+export const STORE_CHANGED = "codehub-store-changed";
+
+export async function saveStore(store: Store): Promise<void> {
+  await invoke("save_store", { data: JSON.stringify(store, null, 2) });
+  await emit(STORE_CHANGED, getCurrentWindow().label).catch(() => {});
 }
 
 export function gitInfo(path: string): Promise<GitInfo> {
@@ -67,4 +73,13 @@ export async function pickFolders(): Promise<string[]> {
   const picked = await open({ directory: true, multiple: true, title: "Elegir carpetas de proyectos" });
   if (Array.isArray(picked)) return picked;
   return typeof picked === "string" ? [picked] : [];
+}
+
+/** Cifra una clave para guardarla (solo este usuario de Windows en esta PC la puede leer). */
+export function sealSecret(text: string): Promise<string> {
+  return invoke<string>("seal_secret", { text });
+}
+
+export function openSecret(sealed: string): Promise<string> {
+  return invoke<string>("open_secret", { sealed });
 }

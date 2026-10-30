@@ -2,16 +2,17 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { flushSync } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { findIcon, gitInfo, loadStore, pickFolders, saveStore } from "./api";
+import { STORE_CHANGED, findIcon, gitInfo, loadStore, pickFolders, saveStore } from "./api";
 import AddFolderDialog, { type Target } from "./AddFolderDialog";
 import { ackClaude, claudeHooks, sessionsOf, topState, useClaudeSessions } from "./claude";
 import ClaudeConnect from "./ClaudeConnect";
 import { addFolders } from "./groups";
+import { useUpdate } from "./update";
 import { LayoutDialog } from "./LayoutEditor";
 import { DEFAULT_LAYOUT } from "./layout";
 import GroupConfig from "./GroupConfig";
 import GroupSection, { type View } from "./GroupSection";
-import { IconAlert, IconBriefcase, IconDock, IconFolderPlus, IconHome, IconGrid, IconLayers, IconList, IconPlus, IconLayout, IconSearch, IconSparkles, IconX } from "./icons";
+import { IconAlert, IconBriefcase, IconDock, IconDownload, IconFolderPlus, IconHome, IconGrid, IconLayers, IconList, IconPlus, IconLayout, IconSearch, IconSparkles, IconX } from "./icons";
 import ProjectDetail, { type Tab } from "./ProjectDetail";
 import Tabs from "./Tabs";
 import { launch, launchGroup, rememberMode, savedMode, setMode, startedHidden, type Mode } from "./launch";
@@ -28,7 +29,6 @@ import {
   type GitInfo,
   type Group,
   type Store,
-  type Task,
   type WindowLayout,
 } from "./types";
 
@@ -37,7 +37,7 @@ type Filter = "todos" | "pendientes";
 type Route =
   | { kind: "groups" }
   | { kind: "group"; groupId: string }
-  | { kind: "project"; groupId: string; folderId: string; tab?: Tab };
+  | { kind: "project"; groupId: string; folderId: string; tab?: Tab; task?: string };
 
 interface Pending {
   paths: string[];
@@ -109,6 +109,13 @@ export default function App() {
   const [claudeConnected, setClaudeConnected] = useState<boolean | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [editingLayout, setEditingLayout] = useState(false);
+  const update = useUpdate();
+  /** Si el modo trabajo (el dock) está activo; puede estarlo con la app abierta al lado. */
+  const [mode, setModeState] = useState<Mode>(savedMode);
+  const changeMode = (next: Mode) => {
+    setModeState(next);
+    setMode(next).catch((e) => setError(String(e)));
+  };
   const main = useRef<HTMLElement>(null);
   const listScroll = useRef(0);
   /** Último proyecto abierto: su ícono y nombre se transforman entre la lista y el detalle. */
@@ -135,7 +142,10 @@ export default function App() {
 
   // El ícono de la bandeja cambia de modo desde Rust; acá solo se recuerda.
   useEffect(() => {
-    const un = listen<Mode>("codehub-mode", (e) => rememberMode(e.payload));
+    const un = listen<Mode>("codehub-mode", (e) => {
+      rememberMode(e.payload);
+      setModeState(e.payload);
+    });
     return () => {
       un.then((off) => off());
     };
@@ -144,11 +154,16 @@ export default function App() {
   // El dock pide mostrar la configuración de un grupo al volver a la app.
   useEffect(() => {
     const un = listen<string>("codehub-configure", (e) => showGroupConfigRef.current(e.payload));
-    // El dock agregó proyectos por su cuenta: se recarga lo guardado.
-    const unAdd = listen("codehub-store", () => reloadRef.current());
+    // El dock pide mostrar las tareas de un proyecto (y abrir una).
+    const unTasks = listen<{ groupId: string; folderId: string; taskId?: string }>("codehub-open-tasks", (e) =>
+      showProjectRef.current(e.payload.groupId, e.payload.folderId, "tasks", e.payload.taskId),
+    );
+    // El dock guardó algo (por ejemplo, agregó proyectos): se recarga.
+    const unAdd = listen<string>(STORE_CHANGED, (e) => e.payload !== "main" && reloadRef.current());
     return () => {
       un.then((off) => off());
       unAdd.then((off) => off());
+      unTasks.then((off) => off());
     };
   }, []);
 
@@ -220,12 +235,14 @@ export default function App() {
     writePref(VIEW_KEY, v);
   };
 
-  const showProject = (groupId: string, folderId: string, tab?: Tab) => {
+  const showProject = (groupId: string, folderId: string, tab?: Tab, task?: string) => {
     listScroll.current = main.current?.scrollTop ?? 0;
     // Se marca antes de capturar la transición, para que solo ese proyecto se transforme.
     flushSync(() => setMorphId(folderId));
-    navigate(() => setRoute({ kind: "project", groupId, folderId, tab }), "forward", () => main.current?.scrollTo(0, 0));
+    navigate(() => setRoute({ kind: "project", groupId, folderId, tab, task }), "forward", () => main.current?.scrollTo(0, 0));
   };
+  const showProjectRef = useRef(showProject);
+  showProjectRef.current = showProject;
 
   const showGroupConfig = (groupId: string) => {
     listScroll.current = main.current?.scrollTop ?? 0;
@@ -290,12 +307,12 @@ export default function App() {
     }, "back", () => main.current?.scrollTo(0, 0));
   };
 
-  // Igual que la automatización: las tareas no tocan git.
-  const updateTasks = (groupId: string, folderId: string, tasks: Task[]) => {
+  // Igual que la automatización: las tareas y las notas no tocan git.
+  const updateFolder = (groupId: string, folderId: string, patch: Partial<Folder>) => {
     const next = {
       ...store,
       groups: store.groups.map((g) =>
-        g.id !== groupId ? g : { ...g, folders: g.folders.map((f) => (f.id === folderId ? { ...f, tasks } : f)) },
+        g.id !== groupId ? g : { ...g, folders: g.folders.map((f) => (f.id === folderId ? { ...f, ...patch } : f)) },
       ),
     };
     setStore(next);
@@ -371,7 +388,7 @@ export default function App() {
       ? (() => {
           const group = store.groups.find((g) => g.id === route.groupId);
           const folder = group?.folders.find((f) => f.id === route.folderId);
-          return group && folder ? { group, folder, tab: route.tab } : null;
+          return group && folder ? { group, folder, tab: route.tab, task: route.task } : null;
         })()
       : null;
   const configGroup = route.kind === "group" ? store.groups.find((g) => g.id === route.groupId) : undefined;
@@ -411,6 +428,23 @@ export default function App() {
             </Fragment>
           );
         })}
+        {update.info && (
+          <div className="update-card" role="status">
+            <span className="update-title">
+              <IconDownload size={15} />
+              Versión {update.info.version} disponible
+            </span>
+            {update.info.notes && <p className="update-notes">{update.info.notes}</p>}
+            {update.error && <p className="update-error">{update.error}</p>}
+            {update.installing ? (
+              <div className="update-progress" aria-label="Descargando la actualización">
+                <span style={{ width: `${Math.round((update.progress ?? 0.15) * 100)}%` }} className={update.progress === null ? "indeterminate" : undefined} />
+              </div>
+            ) : (
+              <button className="btn-primary update-btn" onClick={update.install}>Actualizar y reiniciar</button>
+            )}
+          </div>
+        )}
         <button className="nav-item layout-nav" onClick={() => setEditingLayout(true)}>
           <IconLayout size={16} />
           Ventanas
@@ -427,9 +461,15 @@ export default function App() {
             />
           )}
         </button>
-        <button className="nav-item work-mode" onClick={() => setMode("work").catch((e) => setError(String(e)))}>
+        <button
+          className={mode === "work" ? "nav-item work-mode on" : "nav-item work-mode"}
+          aria-pressed={mode === "work"}
+          title={mode === "work" ? "Apagar el modo trabajo (oculta el dock)" : "Ocultar la app y dejar el dock en el borde"}
+          onClick={() => changeMode(mode === "work" ? "full" : "work")}
+        >
           <IconDock size={16} />
           Modo trabajo
+          <span className="nav-switch" aria-hidden="true" />
         </button>
       </nav>
 
@@ -464,8 +504,10 @@ export default function App() {
           />
         ) : current ? (
           <ProjectDetail
-            key={current.folder.id}
+            // Con otra tarea elegida desde el dock se vuelve a montar, para abrirla.
+            key={`${current.folder.id}:${current.task ?? ""}`}
             initialTab={current.tab}
+            initialTask={current.task}
             group={current.group}
             folder={current.folder}
             info={infos[current.folder.path]}
@@ -473,7 +515,8 @@ export default function App() {
             summary={folderSummary(infos[current.folder.path])}
             automation={getAutomation(current.group)}
             onAutomation={(a) => updateAutomation(current.group.id, a)}
-            onTasks={(t) => updateTasks(current.group.id, current.folder.id, t)}
+            onTasks={(tasks) => updateFolder(current.group.id, current.folder.id, { tasks })}
+            onFolder={(patch) => updateFolder(current.group.id, current.folder.id, patch)}
             onRunAction={(a) => run(current.group, [a])}
             onOpen={() => openGroup(current.group, current.folder.id)}
             onBack={showGroups}

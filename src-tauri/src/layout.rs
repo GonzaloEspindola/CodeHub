@@ -41,13 +41,38 @@ enum Role {
     Editor,
     Browser,
     Terminal,
+    /// Cualquier otra ventana que el usuario sumó al grupo arrastrándola a una zona con Ctrl.
+    Linked,
 }
 
-/// Ventanas conocidas de cada grupo (los HWND como número, para poder compartirlos entre hilos).
-static TRACKED: LazyLock<Mutex<HashMap<String, Vec<(Role, isize)>>>> = LazyLock::new(Default::default);
+/// Una ventana de un grupo (el HWND como número, para poder compartirlo entre hilos).
+#[derive(Clone, Copy)]
+struct Entry {
+    role: Role,
+    hwnd: isize,
+    /// Zona propia (la que eligió al vincularla); si no, la de su tipo en la disposición.
+    zone: Option<Frac>,
+}
+
+static TRACKED: LazyLock<Mutex<HashMap<String, Vec<Entry>>>> = LazyLock::new(Default::default);
 static ACTIVE: LazyLock<Mutex<Vec<String>>> = LazyLock::new(Default::default);
 /// El grupo de la ventana que está adelante, si es de alguno.
 static FRONT: Mutex<Option<String>> = Mutex::new(None);
+/// El último grupo con el que se trabajó (se abrió, se trajo al frente, se eligió en el dock o tuvo una ventana
+/// adelante): a ese se suman las ventanas que se vinculan con Ctrl.
+static LAST: Mutex<Option<String>> = Mutex::new(None);
+
+fn set_last(group: &str) {
+    if let Ok(mut last) = LAST.lock() {
+        *last = Some(group.to_string());
+    }
+}
+
+/// El dock avisa qué grupo se está mirando (su panel está abierto): es el destino de los vínculos.
+#[tauri::command]
+pub fn use_group(group: String) {
+    set_last(&group);
+}
 
 const EDITORS: &[&str] = &["code.exe", "code - insiders.exe", "cursor.exe", "windsurf.exe", "vscodium.exe"];
 const BROWSERS: &[&str] = &[
@@ -77,11 +102,12 @@ fn zone(zones: &Option<Zones>, role: Role) -> Option<Frac> {
         Role::Editor => z.editor,
         Role::Browser => z.browser,
         Role::Terminal => z.terminal,
+        Role::Linked => None,
     }
 }
 
 /// Área libre (sin barra de tareas ni barra fija) del monitor donde está CodeHub, en píxeles físicos.
-fn area(app: &AppHandle) -> Option<(i32, i32, i32, i32)> {
+pub(crate) fn area(app: &AppHandle) -> Option<(i32, i32, i32, i32)> {
     let dock = app.get_webview_window("dock").filter(|d| d.is_visible().unwrap_or(false));
     let win = dock.or_else(|| app.get_webview_window("main"))?;
     let monitor = win.current_monitor().ok().flatten().or_else(|| win.primary_monitor().ok().flatten())?;
@@ -98,7 +124,7 @@ fn rect(app: &AppHandle, f: Frac) -> Option<(i32, i32, i32, i32)> {
     Some((x0, y0, x1 - x0, y1 - y0))
 }
 
-fn place_in(app: &AppHandle, hwnd: isize, f: Option<Frac>) {
+pub(crate) fn place_in(app: &AppHandle, hwnd: isize, f: Option<Frac>) {
     if let Some(r) = f.and_then(|f| rect(app, f)) {
         win::place(hwnd, r);
     }
@@ -107,23 +133,53 @@ fn place_in(app: &AppHandle, hwnd: isize, f: Option<Frac>) {
 fn record(group: &str, role: Role, hwnd: isize) {
     if let Ok(mut map) = TRACKED.lock() {
         let list = map.entry(group.to_string()).or_default();
-        if !list.iter().any(|(_, h)| *h == hwnd) {
-            list.push((role, hwnd));
+        if !list.iter().any(|e| e.hwnd == hwnd) {
+            list.push(Entry { role, hwnd, zone: None });
         }
     }
 }
 
+/// Suma una ventana al grupo con su propia zona («traer al frente» la trae y la deja ahí). Si ya era del grupo, solo
+/// cambia su zona.
+pub(crate) fn link(app: &AppHandle, group: &str, hwnd: isize, zone: Frac) {
+    if let Ok(mut map) = TRACKED.lock() {
+        // Una ventana vinculada pertenece a un solo grupo: se saca de los demás.
+        for (g, list) in map.iter_mut() {
+            if g != group {
+                list.retain(|e| e.hwnd != hwnd);
+            }
+        }
+        let list = map.entry(group.to_string()).or_default();
+        match list.iter_mut().find(|e| e.hwnd == hwnd) {
+            Some(e) => e.zone = Some(zone),
+            None => list.push(Entry { role: Role::Linked, hwnd, zone: Some(zone) }),
+        }
+    }
+    refresh(app);
+}
+
+/// A qué grupo se suma una ventana que se arrastra: al último con el que se trabajó; si no hay, al suyo (si ya es
+/// de uno).
+pub(crate) fn link_target(hwnd: isize) -> Option<String> {
+    LAST.lock().ok().and_then(|l| l.clone()).or_else(|| {
+        TRACKED.lock().ok().and_then(|map| {
+            map.iter().find(|(_, list)| list.iter().any(|e| e.hwnd == hwnd)).map(|(g, _)| g.clone())
+        })
+    })
+}
+
 /// Ventanas vivas de un grupo (descarta las que se cerraron).
-fn alive(group: &str) -> Vec<(Role, isize)> {
+fn alive(group: &str) -> Vec<Entry> {
     let Ok(mut map) = TRACKED.lock() else { return Vec::new() };
     let Some(list) = map.get_mut(group) else { return Vec::new() };
-    list.retain(|(_, h)| win::alive(*h));
+    list.retain(|e| win::alive(e.hwnd));
     list.clone()
 }
 
 /// Después de abrir un grupo: durante un rato, cada ventana nueva de VS Code o Windows Terminal que coincida se
 /// acomoda en su zona (una sola vez) y queda asociada al grupo. VS Code puede tardar varios segundos en abrir.
 pub fn after_launch(app: AppHandle, group: String, track: Track, zones: Option<Zones>) {
+    set_last(&group);
     if track.editors.is_empty() && track.terminals.is_empty() {
         return;
     }
@@ -167,6 +223,7 @@ pub fn after_browser(app: AppHandle, group: String, zones: Option<Zones>, before
             list.iter().find(|w| w.hwnd == front && is_browser(w)).or_else(|| list.iter().find(|w| is_browser(w))).map(|w| w.hwnd)
         });
         if let Some(hwnd) = found {
+            log::info!("Ventana del navegador del grupo {group}");
             record(&group, Role::Browser, hwnd);
             place_in(&app, hwnd, zone(&zones, Role::Browser));
             refresh(&app);
@@ -197,8 +254,13 @@ fn refresh_front(app: &AppHandle) {
         return;
     }
     let now = TRACKED.lock().ok().and_then(|map| {
-        map.iter().find(|(_, list)| list.iter().any(|(_, h)| *h == fg)).map(|(g, _)| g.clone())
+        map.iter().find(|(_, list)| list.iter().any(|e| e.hwnd == fg)).map(|(g, _)| g.clone())
     });
+    if now.is_some() {
+        if let Ok(mut last) = LAST.lock() {
+            last.clone_from(&now);
+        }
+    }
     if let Ok(mut prev) = FRONT.lock() {
         if *prev != now {
             *prev = now.clone();
@@ -254,24 +316,45 @@ pub fn active_groups() -> Vec<String> {
 /// Devuelve false si el grupo no tiene ventanas abiertas.
 #[tauri::command]
 pub fn focus_group(app: AppHandle, group: String, zones: Option<Zones>) -> bool {
+    set_last(&group);
     let mut list = alive(&group);
     if list.is_empty() {
+        log::info!("Traer al frente {group}: no tiene ventanas abiertas");
         refresh(&app);
         return false;
     }
-    // El editor al final: es el que recibe el foco.
-    list.sort_by_key(|(r, _)| *r == Role::Editor);
-    let last = list.len() - 1;
-    for (i, (role, hwnd)) in list.iter().enumerate() {
-        win::restore(*hwnd);
-        place_in(&app, *hwnd, zone(&zones, *role));
-        if i == last {
-            win::focus(*hwnd);
+    log::info!(
+        "Traer al frente {group}: {}",
+        list.iter().map(|e| format!("{:?}{}", e.role, if e.zone.is_some() { " (con zona)" } else { "" })).collect::<Vec<_>>().join(", ")
+    );
+    // Primero el editor, que recibe el foco; después el resto encima, para que no lo tape un VS Code maximizado.
+    list.sort_by_key(|e| e.role != Role::Editor);
+    for (i, e) in list.iter().enumerate() {
+        win::restore(e.hwnd);
+        place_in(&app, e.hwnd, e.zone.or(zone(&zones, e.role)));
+        if i == 0 {
+            win::focus(e.hwnd);
         } else {
-            win::raise(*hwnd);
+            win::raise(e.hwnd);
         }
     }
     true
+}
+
+/// Cierra las ventanas del grupo (como apretar la X: si algo no está guardado, cada programa pregunta). Devuelve
+/// cuántas se pidió cerrar.
+#[tauri::command]
+pub fn close_group(app: AppHandle, group: String) -> usize {
+    let list = alive(&group);
+    log::info!("Cerrar {group}: {} ventanas", list.len());
+    for e in &list {
+        win::close(e.hwnd);
+    }
+    if let Ok(mut map) = TRACKED.lock() {
+        map.remove(&group);
+    }
+    refresh(&app);
+    list.len()
 }
 
 #[cfg(windows)]
@@ -282,8 +365,8 @@ mod win {
         System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION},
         UI::WindowsAndMessaging::{
             EnumWindows, GetForegroundWindow, GetWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-            IsIconic, IsWindow, IsWindowVisible, IsZoomed, SetForegroundWindow, SetWindowPos, ShowWindow, GW_OWNER,
-            HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE,
+            IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, GW_OWNER,
+            HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, WM_CLOSE,
         },
     };
 
@@ -428,6 +511,11 @@ mod win {
         // SAFETY: operación sobre una ventana viva.
         unsafe { SetForegroundWindow(h(hwnd)) };
     }
+
+    pub fn close(hwnd: isize) {
+        // SAFETY: un mensaje a una ventana; si ya no existe, falla sin más.
+        unsafe { PostMessageW(h(hwnd), WM_CLOSE, 0, 0) };
+    }
 }
 
 #[cfg(not(windows))]
@@ -453,6 +541,7 @@ mod win {
     pub fn place(_: isize, _: (i32, i32, i32, i32)) {}
     pub fn raise(_: isize) {}
     pub fn focus(_: isize) {}
+    pub fn close(_: isize) {}
 }
 
 #[cfg(test)]

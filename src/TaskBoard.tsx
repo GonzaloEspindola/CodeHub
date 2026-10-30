@@ -2,11 +2,13 @@ import { useId, useState, type CSSProperties, type DragEvent, type ReactNode } f
 import { ask } from "@tauri-apps/plugin-dialog";
 import { IconCheck, IconListPlus, IconNotes, IconPlus, IconTrash } from "./icons";
 import { IconButton, Modal } from "./ui";
-import { newTask, type Task, type TaskStatus } from "./types";
+import { newTask, taskHistory, withStatus, type Task, type TaskStatus } from "./types";
 
 interface Props {
   tasks: Task[];
   onChange: (next: Task[]) => void;
+  /** Tarea para abrir al entrar (por ejemplo, la que se eligió en el dock). */
+  initialTask?: string;
 }
 
 const COLUMNS: { id: TaskStatus; label: string }[] = [
@@ -24,8 +26,8 @@ export function parseBulk(text: string): string[] {
 }
 
 /** Tablero de tareas del proyecto: tres columnas, arrastrar para mover. */
-export default function TaskBoard({ tasks, onChange }: Props) {
-  const [editing, setEditing] = useState<string | null>(null);
+export default function TaskBoard({ tasks, onChange, initialTask }: Props) {
+  const [editing, setEditing] = useState<string | null>(initialTask ?? null);
   const [bulk, setBulk] = useState(false);
   const [drag, setDrag] = useState<string | null>(null);
   const [drop, setDrop] = useState<{ status: TaskStatus; index: number } | null>(null);
@@ -40,12 +42,13 @@ export default function TaskBoard({ tasks, onChange }: Props) {
     const before = column[index];
     const last = column[column.length - 1];
     const at = before ? rest.indexOf(before) : last ? rest.indexOf(last) + 1 : rest.length;
-    rest.splice(at, 0, { ...t, status });
+    rest.splice(at, 0, withStatus(t, status));
     onChange(rest);
   };
 
   const add = (titles: string[], status: TaskStatus) => onChange([...tasks, ...titles.map((t) => newTask(t, status))]);
-  const patch = (id: string, change: Partial<Task>) => onChange(tasks.map((t) => (t.id === id ? { ...t, ...change } : t)));
+  const patch = (id: string, change: Partial<Task>) =>
+    onChange(tasks.map((t) => (t.id !== id ? t : { ...withStatus(t, change.status ?? t.status), ...change, status: change.status ?? t.status })));
   const remove = (id: string) => onChange(tasks.filter((t) => t.id !== id));
 
   const toggleDone = (t: Task) =>
@@ -217,12 +220,20 @@ function TaskCard({ task: t, index, dragging, onOpen, onToggle, onDragStart, onD
       </button>
       <button type="button" className="task-open" onClick={onOpen}>
         <span className="task-title">{t.title}</span>
-        {t.notes.trim() && (
-          <span className="task-has-notes">
-            <IconNotes size={12} />
-            Notas
-          </span>
-        )}
+        <span className="task-meta">
+          <span title={`Creada el ${fullDate(t.createdAt)}`}>{shortDate(t.createdAt)}</span>
+          {t.status !== "todo" && (
+            <span title={`${STATUS_LABEL[t.status]} desde el ${fullDate(since(t))}`}>
+              · {STATUS_LABEL[t.status].toLowerCase()} {shortDate(since(t))}
+            </span>
+          )}
+          {t.notes.trim() && (
+            <span className="task-has-notes">
+              <IconNotes size={12} />
+              Notas
+            </span>
+          )}
+        </span>
       </button>
     </li>
   );
@@ -294,8 +305,24 @@ function StatusPicker({ value, onChange, label }: { value: TaskStatus; onChange:
   );
 }
 
-const created = (iso: string) =>
+const STATUS_LABEL: Record<TaskStatus, string> = { todo: "Pendiente", doing: "En curso", done: "Hecha" };
+
+const fullDate = (iso: string) =>
   new Date(iso).toLocaleDateString("es", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+
+/** «hoy», «ayer» o «12 oct» (con año si no es este). */
+function shortDate(iso: string): string {
+  const d = new Date(iso);
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(new Date()) - day(d)) / 86_400_000);
+  if (diff === 0) return "hoy";
+  if (diff === 1) return "ayer";
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  return d.toLocaleDateString("es", { day: "numeric", month: "short", ...(sameYear ? {} : { year: "numeric" }) });
+}
+
+/** Desde cuándo está en el estado actual. */
+const since = (t: Task) => taskHistory(t).slice(-1)[0].at;
 
 function TaskSheet(p: { task: Task; onPatch: (c: Partial<Task>) => void; onRemove: () => void; onClose: () => void }) {
   const id = useId();
@@ -306,7 +333,7 @@ function TaskSheet(p: { task: Task; onPatch: (c: Partial<Task>) => void; onRemov
         <>
           <div className="sheet-title">
             <h2 id={`${id}-t`}>Tarea</h2>
-            <span className="muted small">Creada el {created(t.createdAt)}</span>
+            <span className="muted small">Creada el {fullDate(t.createdAt)}</span>
           </div>
 
           <div className="field">
@@ -317,6 +344,19 @@ function TaskSheet(p: { task: Task; onPatch: (c: Partial<Task>) => void; onRemov
           <div className="field">
             <span className="field-label">Estado</span>
             <StatusPicker label="Estado" value={t.status} onChange={(status) => p.onPatch({ status })} />
+          </div>
+
+          <div className="field">
+            <span className="field-label">Historial</span>
+            <ol className="task-history">
+              {taskHistory(t).map((h, i) => (
+                <li key={i}>
+                  <span className={`dot task-dot-${h.status}`} aria-hidden="true" />
+                  <span className="task-history-what">{i === 0 ? `Creada · ${STATUS_LABEL[h.status].toLowerCase()}` : STATUS_LABEL[h.status]}</span>
+                  <time dateTime={h.at}>{fullDate(h.at)}</time>
+                </li>
+              ))}
+            </ol>
           </div>
 
           <div className="field">

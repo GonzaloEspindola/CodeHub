@@ -1,7 +1,16 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permisos de la ventana principal y del dock",
-  "windows": ["main", "dock"],
-  "permissions": ["core:default", "dialog:default", "log:default"]
+  "description": "Permisos de la ventana principal, el dock, las zonas y los avisos",
+  "windows": [
+    "main",
+    "dock",
+    "zones",
+    "toast"
+  ],
+  "permissions": [
+    "core:default",
+    "dialog:default",
+    "log:default"
+  ]
 }

@@ -1,21 +1,19 @@
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useRef, type CSSProperties } from "react";
 import { IconLayout } from "./icons";
-import { ROLES, TEMPLATES } from "./layout";
+import { ROLES, TEMPLATES, moveSplit, rectsOf, splitsOf, type Rect } from "./layout";
 import { KindTile, Modal, Switch } from "./ui";
 import type { ActionKind, LayoutTemplate, WindowLayout, WindowRole } from "./types";
 
 const ROLE_KIND: Record<WindowRole, ActionKind> = { editor: "editor", browser: "url", terminal: "terminal" };
 
-/** Miniatura de la pantalla con las zonas de una plantilla. */
-function Screen({ template, className, children }: { template: LayoutTemplate; className?: string; children?: (i: number) => React.ReactNode }) {
+const place = (z: Rect): CSSProperties => ({ left: `${z.x * 100}%`, top: `${z.y * 100}%`, width: `${z.w * 100}%`, height: `${z.h * 100}%` });
+
+/** Miniatura de la pantalla con sus zonas. */
+function Screen({ rects, className, children }: { rects: Rect[]; className?: string; children?: (i: number) => React.ReactNode }) {
   return (
     <span className={["screen", className].filter(Boolean).join(" ")}>
-      {TEMPLATES[template].zones.map((z, i) => (
-        <span
-          key={i}
-          className="screen-zone"
-          style={{ left: `${z.x * 100}%`, top: `${z.y * 100}%`, width: `${z.w * 100}%`, height: `${z.h * 100}%` }}
-        >
+      {rects.map((z, i) => (
+        <span key={i} className="screen-zone" style={place(z)}>
           {children?.(i)}
         </span>
       ))}
@@ -23,10 +21,92 @@ function Screen({ template, className, children }: { template: LayoutTemplate; c
   );
 }
 
-/** Plantilla y zona de cada tipo de ventana. */
+/** La vista grande: zonas con lo que va en cada una y divisores que se arrastran para cambiar el tamaño. */
+function SizedScreen({ value, onChange }: { value: WindowLayout; onChange: (next: WindowLayout) => void }) {
+  const screen = useRef<HTMLDivElement>(null);
+  const splits = splitsOf(value);
+
+  const drag = (i: number, axis: "x" | "y") => (e: React.PointerEvent<HTMLElement>) => {
+    const el = screen.current;
+    if (!el) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const r = el.getBoundingClientRect();
+    const move = (ev: PointerEvent) => {
+      const at = axis === "x" ? (ev.clientX - r.left) / r.width : (ev.clientY - r.top) / r.height;
+      onChange({ ...value, splits: moveSplit(value, i, at) });
+    };
+    const target = e.currentTarget;
+    const up = () => {
+      target.removeEventListener("pointermove", move);
+      target.removeEventListener("pointerup", up);
+      target.removeEventListener("pointercancel", up);
+    };
+    target.addEventListener("pointermove", move);
+    target.addEventListener("pointerup", up);
+    target.addEventListener("pointercancel", up);
+  };
+
+  // Con el teclado: flechas de a 2 %, con Mayús de a 10 %.
+  const nudge = (i: number, axis: "x" | "y") => (e: React.KeyboardEvent) => {
+    const keys = axis === "x" ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
+    const dir = keys.indexOf(e.key);
+    if (dir < 0) return;
+    e.preventDefault();
+    const step = (e.shiftKey ? 0.1 : 0.02) * (dir === 0 ? -1 : 1);
+    onChange({ ...value, splits: moveSplit(value, i, splits[i] + step) });
+  };
+
+  return (
+    <div ref={screen} className="screen lg">
+      {rectsOf(value).map((z, i) => {
+        const here = ROLES.filter((r) => value.zones[r.id] === i);
+        return (
+          <span key={i} className="screen-zone" style={place(z)}>
+            <span className="zone-size">{Math.round(z.w * 100)} × {Math.round(z.h * 100)} %</span>
+            {here.length === 0 ? (
+              <span className="zone-empty">Libre</span>
+            ) : (
+              here.map((r) => (
+                <span key={r.id} className="zone-role">
+                  <KindTile kind={ROLE_KIND[r.id]} />
+                  {r.label}
+                </span>
+              ))
+            )}
+          </span>
+        );
+      })}
+      {TEMPLATES[value.template].dividers(splits).map((d) => {
+        const style: CSSProperties =
+          d.axis === "x"
+            ? { left: `${splits[d.i] * 100}%`, top: `${d.from * 100}%`, height: `${(d.to - d.from) * 100}%` }
+            : { top: `${splits[d.i] * 100}%`, left: `${d.from * 100}%`, width: `${(d.to - d.from) * 100}%` };
+        return (
+          <span
+            key={d.i}
+            className={`screen-divider ${d.axis}`}
+            style={style}
+            role="separator"
+            aria-orientation={d.axis === "x" ? "vertical" : "horizontal"}
+            aria-valuenow={Math.round(splits[d.i] * 100)}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label="Cambiar el tamaño de las zonas"
+            tabIndex={0}
+            onPointerDown={drag(d.i, d.axis)}
+            onKeyDown={nudge(d.i, d.axis)}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+/** Plantilla, tamaño de las zonas y dónde va cada tipo de ventana. */
 export default function LayoutEditor({ value, onChange }: { value: WindowLayout; onChange: (next: WindowLayout) => void }) {
   const id = useId();
-  const count = TEMPLATES[value.template].zones.length;
+  const rects = rectsOf(value);
   const body = useRef<HTMLDivElement>(null);
 
   // Apagada, se ve atenuada y no recibe foco.
@@ -35,10 +115,10 @@ export default function LayoutEditor({ value, onChange }: { value: WindowLayout;
   }, [value.enabled]);
 
   const pickTemplate = (template: LayoutTemplate) => {
-    // Las asignaciones a zonas que la plantilla nueva no tiene se pierden.
-    const max = TEMPLATES[template].zones.length;
+    // Las asignaciones a zonas que la plantilla nueva no tiene se pierden; los tamaños vuelven a los de la plantilla.
+    const max = TEMPLATES[template].zones(TEMPLATES[template].defaults).length;
     const zones = Object.fromEntries(Object.entries(value.zones).filter(([, i]) => i !== undefined && i < max));
-    onChange({ ...value, template, zones });
+    onChange({ ...value, template, zones, splits: undefined });
   };
 
   const assign = (role: WindowRole, zone: number | undefined) => onChange({ ...value, zones: { ...value.zones, [role]: zone } });
@@ -60,28 +140,21 @@ export default function LayoutEditor({ value, onChange }: { value: WindowLayout;
         <div className="layout-templates" role="radiogroup" aria-label="Plantilla">
           {(Object.keys(TEMPLATES) as LayoutTemplate[]).map((t) => (
             <button key={t} type="button" role="radio" aria-checked={value.template === t} className="layout-template" onClick={() => pickTemplate(t)}>
-              <Screen template={t} />
+              <Screen rects={TEMPLATES[t].zones(TEMPLATES[t].defaults)} />
               <span>{TEMPLATES[t].label}</span>
             </button>
           ))}
         </div>
 
         <div className="layout-main">
-          <Screen template={value.template} className="lg">
-            {(i) => {
-              const here = ROLES.filter((r) => value.zones[r.id] === i);
-              return here.length === 0 ? (
-                <span className="zone-empty">Libre</span>
-              ) : (
-                here.map((r) => (
-                  <span key={r.id} className="zone-role">
-                    <KindTile kind={ROLE_KIND[r.id]} />
-                    {r.label}
-                  </span>
-                ))
-              );
-            }}
-          </Screen>
+          <div className="layout-preview">
+            <SizedScreen value={value} onChange={onChange} />
+            {value.splits && (
+              <button type="button" className="btn-ghost layout-reset" onClick={() => onChange({ ...value, splits: undefined })}>
+                Volver a los tamaños de la plantilla
+              </button>
+            )}
+          </div>
 
           <ul className="layout-roles" aria-label="Dónde va cada ventana">
             {ROLES.map((r) => {
@@ -91,15 +164,15 @@ export default function LayoutEditor({ value, onChange }: { value: WindowLayout;
                   <KindTile kind={ROLE_KIND[r.id]} />
                   <span className="setting-text">
                     <span className="setting-title" id={`${id}-${r.id}`}>{r.label}</span>
-                    <span className="muted small">{at === undefined ? "No se mueve" : `Zona ${at + 1} de ${count}`}</span>
+                    <span className="muted small">{at === undefined ? "No se mueve" : `Zona ${at + 1} de ${rects.length}`}</span>
                   </span>
                   <span className="screen zone-picker" role="group" aria-labelledby={`${id}-${r.id}`}>
-                    {TEMPLATES[value.template].zones.map((z, i) => (
+                    {rects.map((z, i) => (
                       <button
                         key={i}
                         type="button"
                         className="screen-zone"
-                        style={{ left: `${z.x * 100}%`, top: `${z.y * 100}%`, width: `${z.w * 100}%`, height: `${z.h * 100}%` }}
+                        style={place(z)}
                         aria-pressed={at === i}
                         aria-label={`Zona ${i + 1}`}
                         onClick={() => assign(r.id, at === i ? undefined : i)}
@@ -112,8 +185,9 @@ export default function LayoutEditor({ value, onChange }: { value: WindowLayout;
           </ul>
         </div>
         <p className="muted small layout-note">
-          Tocá una zona para ubicar cada ventana; tocala de nuevo para que no se mueva. El navegador predeterminado se abre
-          siempre en una ventana nueva, así no se mueven las pestañas que ya tenías.
+          Arrastrá las líneas entre zonas para cambiar su tamaño. Tocá una zona para ubicar cada ventana; tocala de nuevo
+          para que no se mueva. Con <kbd>Ctrl</kbd> mientras movés cualquier ventana, aparecen estas zonas para encastrarla
+          y sumarla al grupo que estás usando.
         </p>
       </div>
     </div>

@@ -12,7 +12,7 @@ use tauri::{AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize
 /// Plegado: solo la pestaña del borde (en píxeles lógicos).
 const HANDLE: (f64, f64) = (18.0, 96.0);
 /// Barra fija: el ancho de la franja reservada.
-const BAR_WIDTH: f64 = 60.0;
+const BAR_WIDTH: f64 = 76.0;
 /// Desplegado: la barra de grupos más el panel de acciones rápidas, a todo el alto.
 const OPEN_WIDTH: f64 = 420.0;
 
@@ -148,10 +148,19 @@ fn place(dock: &WebviewWindow, monitor: &Monitor, open: bool) -> Result<(), Stri
     dock.set_position(PhysicalPosition::new(area.position.x, y)).map_err(|e| e.to_string())
 }
 
-/// `work`: oculta la ventana principal y muestra el dock (como barra fija si `bar`) en su monitor. Cualquier otro
-/// valor hace lo contrario.
+/// Muestra la app completa. No toca el dock: el modo trabajo sigue activo al lado.
 #[tauri::command]
-pub fn set_mode(app: AppHandle, mode: String, bar: bool) -> Result<(), String> {
+pub fn show_app(app: AppHandle) -> Result<(), String> {
+    let main = window(&app, "main")?;
+    main.show().map_err(|e| e.to_string())?;
+    let _ = main.unminimize();
+    main.set_focus().map_err(|e| e.to_string())
+}
+
+/// `work`: muestra el dock (como barra fija si `bar`) y, si `hide_app`, oculta la app completa. Cualquier otro
+/// valor apaga el modo trabajo (oculta el dock) y muestra la app.
+#[tauri::command]
+pub fn set_mode(app: AppHandle, mode: String, bar: bool, hide_app: Option<bool>) -> Result<(), String> {
     log::info!("Modo {mode}{}", if mode == "work" && bar { " (barra fija)" } else { "" });
     let main = window(&app, "main")?;
     let dock = window(&app, "dock")?;
@@ -171,14 +180,15 @@ pub fn set_mode(app: AppHandle, mode: String, bar: bool) -> Result<(), String> {
         place(&dock, &monitor, false)?;
         dock.show().map_err(|e| e.to_string())?;
         let _ = dock.emit_to("dock", "codehub-dock-style", bar);
-        main.hide().map_err(|e| e.to_string())
+        if hide_app.unwrap_or(true) {
+            main.hide().map_err(|e| e.to_string())?;
+        }
+        Ok(())
     } else {
         WORK.store(false, Ordering::SeqCst);
         release(&app);
         dock.hide().map_err(|e| e.to_string())?;
-        main.show().map_err(|e| e.to_string())?;
-        let _ = main.unminimize();
-        main.set_focus().map_err(|e| e.to_string())
+        show_app(app)
     }
 }
 

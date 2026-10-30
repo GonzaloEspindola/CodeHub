@@ -1,7 +1,9 @@
 import { useEffect, useId, useState } from "react";
 import { claudeHooks, connectClaude, type HooksStatus } from "./claude";
 import { IconAlert, IconCheck, IconSparkles } from "./icons";
-import { Modal } from "./ui";
+import { loadStore } from "./api";
+import { readNotify, saveNotify, testAlert, type NotifySettings } from "./notify";
+import { Modal, Switch } from "./ui";
 
 /** Conecta CodeHub con Claude Code: instala (o quita) los hooks que le avisan cuándo trabaja, espera o termina. */
 export default function ClaudeConnect({ onClose, onChange }: { onClose: () => void; onChange: (s: HooksStatus) => void }) {
@@ -61,6 +63,8 @@ export default function ClaudeConnect({ onClose, onChange }: { onClose: () => vo
             avisar cuando las reinicies.
           </p>
 
+          <NotifyPrefs />
+
           {status && !status.listening && (
             <div className="notice" role="alert">
               <IconAlert size={16} />
@@ -94,5 +98,57 @@ export default function ClaudeConnect({ onClose, onChange }: { onClose: () => vo
         </div>
       )}
     </Modal>
+  );
+}
+
+/** Avisos en pantalla cuando Claude termina o pide permiso: dónde aparecen y si suenan. */
+function NotifyPrefs() {
+  const [prefs, setPrefs] = useState<NotifySettings>(readNotify);
+  const set = (patch: Partial<NotifySettings>) => {
+    const next = { ...prefs, ...patch };
+    setPrefs(next);
+    saveNotify(next);
+  };
+  const test = async (state: "waiting" | "done") => {
+    const store = await loadStore();
+    await testAlert(state, store.groups[0]?.folders[0]?.path ?? "C:/proyecto");
+  };
+
+  return (
+    <section className="notify-prefs" aria-label="Avisos en pantalla">
+      <div className="notify-row">
+        <span>
+          <strong>Avisos en pantalla</strong>
+          <span className="muted small"> · cuando termina o pide permiso</span>
+        </span>
+        <Switch checked={prefs.enabled} onChange={(enabled) => set({ enabled })} label="Avisos en pantalla" />
+      </div>
+      {prefs.enabled && (
+        <>
+          <div className="notify-row">
+            <span>Dónde</span>
+            <div className="segmented" role="group" aria-label="Dónde aparecen">
+              <button type="button" aria-pressed={prefs.position === "top"} onClick={() => set({ position: "top" })}>Arriba</button>
+              <button type="button" aria-pressed={prefs.position === "bottom"} onClick={() => set({ position: "bottom" })}>Abajo</button>
+            </div>
+          </div>
+          <div className="notify-row">
+            <span>Con sonido</span>
+            <Switch checked={prefs.sound} onChange={(sound) => set({ sound })} label="Con sonido" />
+          </div>
+          <div className="notify-row">
+            <span>No avisar si ya estoy en ese proyecto</span>
+            <Switch checked={prefs.skipFront} onChange={(skipFront) => set({ skipFront })} label="No avisar si ya estoy en ese proyecto" />
+          </div>
+          <div className="notify-row">
+            <span className="muted small">Probar cómo se ve y suena</span>
+            <div className="notify-test">
+              <button type="button" className="btn-ghost" onClick={() => test("done")}>Terminó</button>
+              <button type="button" className="btn-ghost" onClick={() => test("waiting")}>Pide permiso</button>
+            </div>
+          </div>
+        </>
+      )}
+    </section>
   );
 }

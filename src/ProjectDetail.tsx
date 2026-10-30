@@ -4,6 +4,7 @@ import { IconArrowLeft, IconPlay } from "./icons";
 import { vtName } from "./motion";
 import ProjectConfig from "./ProjectConfig";
 import Tabs from "./Tabs";
+import Notes from "./Notes";
 import TaskBoard from "./TaskBoard";
 import { ProjectIcon, Status } from "./ui";
 import type { ActionCfg, Automation, Folder, GitInfo, Group, RepoDetails, Summary, Task } from "./types";
@@ -17,15 +18,19 @@ interface Props {
   automation: Automation;
   onAutomation: (next: Automation) => void;
   onTasks: (next: Task[]) => void;
+  /** Cambia las notas o las credenciales del proyecto. */
+  onFolder: (patch: Pick<Folder, "notes" | "credentials">) => void;
   onRunAction: (action: ActionCfg) => void;
   onOpen: () => void;
   onBack: () => void;
   onRemove: () => void;
   onError: (message: string) => void;
   initialTab?: Tab;
+  /** Tarea para abrir al entrar a «Tareas». */
+  initialTask?: string;
 }
 
-export type Tab = "info" | "tasks" | "config";
+export type Tab = "info" | "tasks" | "notes" | "config";
 
 const rtf = new Intl.RelativeTimeFormat("es", { numeric: "auto" });
 const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
@@ -72,6 +77,7 @@ export default function ProjectDetail(p: Props) {
 
   const tasks = folder.tasks ?? [];
   const open = tasks.filter((t) => t.status !== "done").length;
+  const notes = folder.notes?.length ?? 0;
   const tabs: { id: Tab; label: ReactNode }[] = [
     { id: "info", label: "Información general" },
     {
@@ -80,6 +86,15 @@ export default function ProjectDetail(p: Props) {
         <>
           Tareas
           {open > 0 && <span className="tab-count">{open}</span>}
+        </>
+      ),
+    },
+    {
+      id: "notes",
+      label: (
+        <>
+          Notas
+          {notes > 0 && <span className="tab-count">{notes}</span>}
         </>
       ),
     },
@@ -126,7 +141,15 @@ export default function ProjectDetail(p: Props) {
             onRemove={p.onRemove}
           />
         ) : tab === "tasks" ? (
-          <TaskBoard tasks={tasks} onChange={p.onTasks} />
+          <TaskBoard tasks={tasks} onChange={p.onTasks} initialTask={p.initialTask} />
+        ) : tab === "notes" ? (
+          <Notes
+            notes={folder.notes ?? []}
+            credentials={folder.credentials ?? []}
+            onNotes={(next) => p.onFolder({ notes: next })}
+            onCredentials={(next) => p.onFolder({ credentials: next })}
+            onError={p.onError}
+          />
         ) : (
           <ProjectInfo info={p.info} details={details} onError={p.onError} />
         )}

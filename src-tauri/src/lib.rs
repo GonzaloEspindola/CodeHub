@@ -10,9 +10,14 @@ mod actions;
 mod browser;
 mod claude;
 mod dock;
+mod hotkeys;
 mod layout;
+mod notify;
+mod secret;
+mod snap;
 mod store;
 mod tray;
+mod update;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -374,6 +379,7 @@ pub fn run() {
         )
         .plugin(tauri_plugin_autostart::Builder::new().arg(tray::AUTOSTART_ARG).build())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             git_info,
             repo_details,
@@ -382,8 +388,12 @@ pub fn run() {
             store::load_store,
             store::save_store,
             started_hidden,
+            update::check_update,
+            update::pending_update,
+            update::install_update,
             actions::run_actions,
             dock::set_mode,
+            dock::show_app,
             dock::dock_layout,
             claude::claude_sessions,
             claude::claude_ack,
@@ -392,7 +402,15 @@ pub fn run() {
             layout::track_windows,
             layout::active_groups,
             layout::focus_group,
-            layout::front_group
+            layout::front_group,
+            layout::use_group,
+            layout::close_group,
+            snap::zones_hover,
+            secret::seal_secret,
+            secret::open_secret,
+            notify::toast_layout,
+            notify::toast_hide,
+            notify::toast_sound
         ])
         .manage(claude::Sessions::default())
         .setup(|app| {
@@ -401,6 +419,10 @@ pub fn run() {
             layout::watch(app.handle().clone());
             dock::watch_fullscreen(app.handle().clone());
             tray::create(app.handle())?;
+            update::watch(app.handle().clone());
+            snap::start(app.handle());
+            hotkeys::start(app.handle());
+            notify::start(app.handle());
             Ok(())
         })
         // Cerrar la ventana la manda a la bandeja; para salir está «Salir» en el ícono de la bandeja.

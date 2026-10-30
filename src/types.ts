@@ -5,6 +5,35 @@ export interface Folder {
   path: string;
   /** Tablero de tareas del proyecto; el orden del arreglo es el orden dentro de cada columna. */
   tasks?: Task[];
+  /** Notas sueltas, la más nueva primero. */
+  notes?: Note[];
+  /** Usuarios, claves y tokens del proyecto. */
+  credentials?: Credential[];
+}
+
+export interface Note {
+  id: string;
+  text: string;
+  /** ISO 8601. */
+  createdAt: string;
+  /** ISO 8601; solo si se editó. */
+  editedAt?: string;
+}
+
+export function newNote(text: string): Note {
+  return { id: crypto.randomUUID(), text, createdAt: new Date().toISOString() };
+}
+
+export interface Credential {
+  id: string;
+  /** Para qué es: «Base de datos», «Panel de AWS»… */
+  name: string;
+  user: string;
+  /** Clave o token cifrado con DPAPI (base64); nunca en texto plano. */
+  secret: string;
+  url: string;
+  /** ISO 8601. */
+  createdAt: string;
 }
 
 export type TaskStatus = "todo" | "doing" | "done";
@@ -16,10 +45,24 @@ export interface Task {
   status: TaskStatus;
   /** ISO 8601. */
   createdAt: string;
+  /** Cada cambio de estado, con su fecha (ISO 8601), empezando por el estado con que se creó. */
+  history?: { status: TaskStatus; at: string }[];
 }
 
 export function newTask(title: string, status: TaskStatus = "todo"): Task {
-  return { id: crypto.randomUUID(), title, notes: "", status, createdAt: new Date().toISOString() };
+  const createdAt = new Date().toISOString();
+  return { id: crypto.randomUUID(), title, notes: "", status, createdAt, history: [{ status, at: createdAt }] };
+}
+
+/** Historial de estados; las tareas de antes del historial arrancan con el estado actual a la fecha de creación. */
+export function taskHistory(t: Task): { status: TaskStatus; at: string }[] {
+  return t.history?.length ? t.history : [{ status: t.status, at: t.createdAt }];
+}
+
+/** La tarea en otro estado, anotando el cambio en el historial. */
+export function withStatus(t: Task, status: TaskStatus): Task {
+  if (t.status === status) return t;
+  return { ...t, status, history: [...taskHistory(t), { status, at: new Date().toISOString() }] };
 }
 
 export type ActionKind = "editor" | "terminal" | "command" | "url";
@@ -93,6 +136,8 @@ export interface WindowLayout {
   template: LayoutTemplate;
   /** Índice de la zona de cada tipo de ventana; sin zona, no se mueve. */
   zones: Partial<Record<WindowRole, number>>;
+  /** Dónde quedaron los divisores de la plantilla (fracciones); sin esto, los de siempre. */
+  splits?: number[];
 }
 
 export const ACTION_LABEL: Record<ActionKind, string> = {

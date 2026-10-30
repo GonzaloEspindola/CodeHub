@@ -19,47 +19,72 @@ export interface WindowTrack {
   terminals: string[];
 }
 
-export const TEMPLATES: Record<LayoutTemplate, { label: string; zones: Rect[] }> = {
-  "cols-2": {
-    label: "Mitad y mitad",
-    zones: [
-      { x: 0, y: 0, w: 0.5, h: 1 },
-      { x: 0.5, y: 0, w: 0.5, h: 1 },
-    ],
-  },
-  "wide-left": {
-    label: "Principal ancha",
-    zones: [
-      { x: 0, y: 0, w: 0.62, h: 1 },
-      { x: 0.62, y: 0, w: 0.38, h: 1 },
-    ],
-  },
+/** Un divisor que se arrastra: mueve `splits[i]` en su eje y ocupa de `from` a `to` en el otro. */
+export interface Divider {
+  axis: "x" | "y";
+  i: number;
+  from: number;
+  to: number;
+}
+
+interface Template {
+  label: string;
+  /** Dónde están los divisores al elegir la plantilla. */
+  defaults: number[];
+  zones: (s: number[]) => Rect[];
+  dividers: (s: number[]) => Divider[];
+}
+
+const box = (x0: number, x1: number, y0 = 0, y1 = 1): Rect => ({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+const full = (axis: "x" | "y", i: number): Divider => ({ axis, i, from: 0, to: 1 });
+
+export const TEMPLATES: Record<LayoutTemplate, Template> = {
+  "cols-2": { label: "Mitad y mitad", defaults: [0.5], zones: ([a]) => [box(0, a), box(a, 1)], dividers: () => [full("x", 0)] },
+  "wide-left": { label: "Principal ancha", defaults: [0.62], zones: ([a]) => [box(0, a), box(a, 1)], dividers: () => [full("x", 0)] },
   "main-stack": {
     label: "Principal y dos apiladas",
-    zones: [
-      { x: 0, y: 0, w: 0.62, h: 1 },
-      { x: 0.62, y: 0, w: 0.38, h: 0.5 },
-      { x: 0.62, y: 0.5, w: 0.38, h: 0.5 },
-    ],
+    defaults: [0.62, 0.5],
+    zones: ([a, b]) => [box(0, a), box(a, 1, 0, b), box(a, 1, b, 1)],
+    dividers: ([a]) => [full("x", 0), { axis: "y", i: 1, from: a, to: 1 }],
   },
   "cols-3": {
     label: "Tres columnas",
-    zones: [
-      { x: 0, y: 0, w: 1 / 3, h: 1 },
-      { x: 1 / 3, y: 0, w: 1 / 3, h: 1 },
-      { x: 2 / 3, y: 0, w: 1 / 3, h: 1 },
-    ],
+    defaults: [1 / 3, 2 / 3],
+    zones: ([a, b]) => [box(0, a), box(a, b), box(b, 1)],
+    dividers: () => [full("x", 0), full("x", 1)],
   },
   "grid-4": {
     label: "Cuadrícula",
-    zones: [
-      { x: 0, y: 0, w: 0.5, h: 0.5 },
-      { x: 0.5, y: 0, w: 0.5, h: 0.5 },
-      { x: 0, y: 0.5, w: 0.5, h: 0.5 },
-      { x: 0.5, y: 0.5, w: 0.5, h: 0.5 },
-    ],
+    defaults: [0.5, 0.5],
+    zones: ([a, b]) => [box(0, a, 0, b), box(a, 1, 0, b), box(0, a, b, 1), box(a, 1, b, 1)],
+    dividers: () => [full("x", 0), full("y", 1)],
   },
 };
+
+/** Ninguna zona más chica que esto (fracción de la pantalla). */
+const MIN_ZONE = 0.12;
+
+export function splitsOf(layout: WindowLayout): number[] {
+  const { defaults } = TEMPLATES[layout.template];
+  return layout.splits?.length === defaults.length ? layout.splits : defaults;
+}
+
+/** Las zonas de la disposición, con los divisores donde los dejó el usuario. */
+export function rectsOf(layout: WindowLayout): Rect[] {
+  return TEMPLATES[layout.template].zones(splitsOf(layout));
+}
+
+/** Mueve un divisor sin dejar ninguna zona demasiado chica. */
+export function moveSplit(layout: WindowLayout, i: number, to: number): number[] {
+  const s = [...splitsOf(layout)];
+  const axis = TEMPLATES[layout.template].dividers(s).find((d) => d.i === i)?.axis;
+  // Los divisores del mismo eje no se cruzan (las tres columnas).
+  const same = TEMPLATES[layout.template].dividers(s).filter((d) => d.axis === axis && d.i !== i).map((d) => s[d.i]);
+  const lo = Math.max(MIN_ZONE, ...same.filter((v) => v < s[i]).map((v) => v + MIN_ZONE));
+  const hi = Math.min(1 - MIN_ZONE, ...same.filter((v) => v > s[i]).map((v) => v - MIN_ZONE));
+  s[i] = Math.round(Math.min(hi, Math.max(lo, to)) * 1000) / 1000;
+  return s;
+}
 
 export const ROLES: { id: WindowRole; label: string; hint: string }[] = [
   { id: "editor", label: "VS Code", hint: "El editor del grupo" },
@@ -81,7 +106,7 @@ export function layoutOf(group: Group, general: WindowLayout | undefined): Windo
 /** Zonas concretas de cada tipo de ventana, o null si la disposición está apagada. */
 export function zonesOf(layout: WindowLayout): Zones | null {
   if (!layout.enabled) return null;
-  const rects = TEMPLATES[layout.template].zones;
+  const rects = rectsOf(layout);
   const zones: Zones = {};
   for (const { id } of ROLES) {
     const i = layout.zones[id];
@@ -116,6 +141,11 @@ export function windowTrack(group: Group, actions?: ActionCfg[]): WindowTrack {
 /** Trae al frente las ventanas del grupo; false si no tiene ninguna abierta. */
 export function focusGroup(group: Group, general: WindowLayout | undefined): Promise<boolean> {
   return invoke<boolean>("focus_group", { group: group.id, zones: zonesOf(layoutOf(group, general)) });
+}
+
+/** Cierra las ventanas del grupo (cada programa pregunta si algo no está guardado). Devuelve cuántas eran. */
+export function closeGroup(group: Group): Promise<number> {
+  return invoke<number>("close_group", { group: group.id });
 }
 
 /** El grupo cuya ventana está adelante (la última que usaste fuera de CodeHub), o null. */

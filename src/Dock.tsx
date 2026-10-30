@@ -2,17 +2,18 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import { invoke } from "@tauri-apps/api/core";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { cursorPosition, getCurrentWindow } from "@tauri-apps/api/window";
-import { findIcon, gitInfo, loadStore, pickFolders, saveStore } from "./api";
+import { STORE_CHANGED, findIcon, gitInfo, loadStore, pickFolders, saveStore } from "./api";
 import { baseName, type Target } from "./AddFolderDialog";
 import { addFolders, freshPaths } from "./groups";
 import { CLAUDE_LABEL, ackClaude, ago, inFolder, sessionsOf, topState, useClaudeSessions, type ClaudeSession, type ClaudeState } from "./claude";
-import { IconCheck, IconChevron, IconFolderPlus, IconFront, IconMaximize, IconPin, IconPlay, IconPlus, IconSettings, IconSparkles } from "./icons";
-import { focusGroup, useActiveGroups, useFrontGroup } from "./layout";
-import { launchGroup, savedDockStyle, setDockStyle, setMode } from "./launch";
-import { folderSummary, groupSummary } from "./status";
+import { IconCheck, IconChevron, IconDownload, IconFolderPlus, IconFront, IconMaximize, IconPin, IconPlay, IconPlus, IconSettings, IconSparkles, IconX } from "./icons";
+import { closeGroup, focusGroup, useActiveGroups, useFrontGroup } from "./layout";
+import { launchGroup, savedDockStyle, setDockStyle, showApp } from "./launch";
+import { taskCount, taskLabel, taskTone } from "./status";
 import { IconButton, ProjectIcon, initials } from "./ui";
 import { reducedMotion } from "./motion";
-import { CATEGORY_LABEL, type Category, type GitInfo, type Group, type Store, type WindowLayout } from "./types";
+import { useUpdate } from "./update";
+import { CATEGORY_LABEL, newTask, type Category, type GitInfo, type Group, type Store, type WindowLayout } from "./types";
 
 /**
  * closed: la ventana angosta (solo la pestaña, o solo la barra fija). open: ancha, con lugar para los nombres y el
@@ -36,22 +37,52 @@ function readExcluded(): Record<string, string[]> {
   }
 }
 
-type RailItem = { sep: string } | Group;
+/** Si la sección «Otros» está plegada; se recuerda. */
+const REST_KEY = "codehub.dock.restClosed";
+
+type Section = "live" | "tasks" | "rest";
+type RailItem = { sep: Section; count: number } | Group;
+
+const SECTION_LABEL: Record<Section, string> = { live: "Ahora", tasks: "Tareas", rest: "Otros" };
+const SECTION_HINT: Record<Section, string> = {
+  live: "Abiertos ahora · Ctrl+Alt+1…9 para traerlos al frente",
+  tasks: "Con tareas pendientes o en curso",
+  rest: "Sin tareas abiertas",
+};
+const CATEGORY_ORDER = (g: Group) => (g.category === "work" ? 0 : g.category === "personal" ? 1 : 2);
 
 /**
- * Arriba los grupos activos (con ventanas abiertas); abajo el resto: trabajo, personal y los que no tienen categoría.
- * Es una lista plana a propósito: así un grupo que se activa se mueve dentro del mismo contenedor (sin volver a
- * montarse) y se puede animar el cambio de lugar.
+ * Tres secciones: los grupos abiertos ahora, los que tienen tareas abiertas (primero los que tienen algo en curso) y
+ * el resto (trabajo, personal, sin categoría). Los abiertos van en el orden de siempre, que es el de los atajos.
  */
-function railItems(groups: Group[], running: string[]): RailItem[] {
+function railSections(groups: Group[], running: string[]): Record<Section, Group[]> {
   const idle = groups.filter((g) => !running.includes(g.id));
-  const blocks: [string, Group[]][] = [
-    ["live", groups.filter((g) => running.includes(g.id))],
-    ["work", idle.filter((g) => g.category === "work")],
-    ["personal", idle.filter((g) => g.category === "personal")],
-    ["none", idle.filter((g) => !g.category)],
-  ];
-  return blocks.filter(([, list]) => list.length > 0).flatMap(([key, list]) => [{ sep: key }, ...list]);
+  const open = (g: Group) => taskCount(g.folders);
+  return {
+    live: groups.filter((g) => running.includes(g.id)),
+    tasks: idle
+      .filter((g) => open(g).todo + open(g).doing > 0)
+      .sort((a, b) => Number(open(b).doing > 0) - Number(open(a).doing > 0)),
+    rest: idle.filter((g) => open(g).todo + open(g).doing === 0).sort((a, b) => CATEGORY_ORDER(a) - CATEGORY_ORDER(b)),
+  };
+}
+
+/**
+ * Es una lista plana a propósito: así un grupo que cambia de sección se mueve dentro del mismo contenedor (sin volver
+ * a montarse) y se puede animar el cambio de lugar.
+ */
+function railItems(sections: Record<Section, Group[]>, restClosed: boolean): RailItem[] {
+  return (Object.keys(sections) as Section[])
+    .filter((s) => sections[s].length > 0)
+    .flatMap((s) => [{ sep: s, count: sections[s].length }, ...(s === "rest" && restClosed ? [] : sections[s])]);
+}
+
+function readRestClosed(): boolean {
+  try {
+    return localStorage.getItem(REST_KEY) === "1";
+  } catch {
+    return false;
+  }
 }
 
 /** Anima los cambios de lugar de los elementos con `data-flip` (FLIP): parten de donde estaban y se deslizan. */
@@ -87,6 +118,7 @@ export default function Dock() {
   const [icons, setIcons] = useState<Record<string, string | null>>({});
   const [active, setActive] = useState<{ id: string; top: number } | null>(null);
   const [excluded, setExcluded] = useState<Record<string, string[]>>(readExcluded);
+  const [restClosed, setRestClosed] = useState(readRestClosed);
   /** Carpetas elegidas con el «+», esperando a que se elija dónde agregarlas. */
   const [adding, setAdding] = useState<{ paths: string[]; top: number } | null>(null);
   /** Mientras está abierto el selector de carpetas (otra ventana), el dock no se pliega. */
@@ -96,6 +128,7 @@ export default function Dock() {
   const sessions = useClaudeSessions();
   const running = useActiveGroups(store.groups);
   const frontId = useFrontGroup();
+  const update = useUpdate();
   const zone = useRef<HTMLDivElement>(null);
   const railList = useRef<HTMLDivElement>(null);
   useFlip(railList);
@@ -111,6 +144,14 @@ export default function Dock() {
 
   useEffect(() => {
     load();
+  }, [load]);
+
+  // La app guardó algo (tareas, grupos): la barra se pone al día al momento.
+  useEffect(() => {
+    const un = listen<string>(STORE_CHANGED, (e) => e.payload !== "dock" && load());
+    return () => {
+      un.then((off) => off());
+    };
   }, [load]);
 
   // Al cambiar de estilo (desde acá o desde la app), Rust ya acomodó la ventana: se arranca de cero.
@@ -219,8 +260,9 @@ export default function Dock() {
       const [cursor, origin, scale] = await Promise.all([cursorPosition(), win.outerPosition(), win.scaleFactor()]);
       const x = (cursor.x - origin.x) / scale;
       const y = (cursor.y - origin.y) / scale;
-      const r = el.getBoundingClientRect();
-      const inside = x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+      // La barra y los paneles al lado (que quedan fuera del recuadro de la barra).
+      const boxes = [el, ...el.querySelectorAll<HTMLElement>(".dock-panel")].map((b) => b.getBoundingClientRect());
+      const inside = boxes.some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
       if (inside) hoverRef.current.enter();
       else hoverRef.current.leaveSoon();
     }, 400);
@@ -237,17 +279,16 @@ export default function Dock() {
     };
   }, []);
 
-  /** Vuelve a la app completa; con `configure`, abierta en la configuración de ese grupo. */
+  /** Abre la app completa (el dock se queda); con `configure`, en la configuración de ese grupo. */
   const toApp = async (configure?: string) => {
     cancel();
     setActive(null);
     to("closed");
     await invoke("dock_layout", { open: false });
     if (configure) await emitTo("main", "codehub-configure", configure);
-    await setMode("full");
+    await showApp();
   };
 
-  /** El «+»: la app completa abre el selector de carpetas y, al terminar, vuelve al dock. */
   /** El «+»: elegir carpetas y, en un panel al lado, dónde agregarlas, sin salir del dock. */
   const addProject = async (button: HTMLElement) => {
     const top = button.getBoundingClientRect().top - zone.current!.getBoundingClientRect().top - 12;
@@ -263,9 +304,18 @@ export default function Dock() {
   const confirmAdd = async (target: Target, paths: string[], category?: Category) => {
     const { store: next } = addFolders(await loadStore(), target, paths, category);
     await saveStore(next);
-    await emitTo("main", "codehub-store");
     setAdding(null);
     load();
+  };
+
+  /** Abre la app completa en las tareas de un proyecto (y en una tarea, si se eligió una). */
+  const openTasks = async (groupId: string, folderId: string, taskId?: string) => {
+    cancel();
+    setActive(null);
+    to("closed");
+    await invoke("dock_layout", { open: false });
+    await emitTo("main", "codehub-open-tasks", { groupId, folderId, taskId });
+    await showApp();
   };
 
   const toggleGroup = async (g: Group, tile: HTMLElement) => {
@@ -283,6 +333,57 @@ export default function Dock() {
     setActive(null);
     await focusGroup(g, store.layout).catch(() => false);
     collapse();
+  };
+
+  const sections = railSections(store.groups, running);
+
+  // El grupo que estuvo al frente antes del actual, para ir y volver entre dos proyectos con Ctrl+Alt+0.
+  const frontNow = useRef<string | null>(null);
+  const frontBefore = useRef<string | null>(null);
+  useEffect(() => {
+    if (!frontId || frontId === frontNow.current) return;
+    frontBefore.current = frontNow.current;
+    frontNow.current = frontId;
+  }, [frontId]);
+
+  // Atajos globales (los registra Rust): Ctrl+Alt+N trae al frente el grupo N de «Ahora»; Ctrl+Alt+0, el anterior.
+  const hotkey = useRef<(n: number) => void>(() => {});
+  hotkey.current = (n) => {
+    const g =
+      n === 0
+        ? sections.live.find((x) => x.id === frontBefore.current) ?? sections.live.find((x) => x.id !== frontNow.current)
+        : sections.live[n - 1];
+    if (g) front(g);
+  };
+  useEffect(() => {
+    const un = listen<number>("codehub-hotkey", (e) => hotkey.current(e.payload));
+    return () => {
+      un.then((off) => off());
+    };
+  }, []);
+
+  const toggleRest = () =>
+    setRestClosed((closed) => {
+      try {
+        localStorage.setItem(REST_KEY, closed ? "0" : "1");
+      } catch {
+        // Sin almacenamiento local, dura mientras el dock esté abierto.
+      }
+      return !closed;
+    });
+
+  /** Agrega una tarea pendiente desde el panel, sobre lo último en disco. */
+  const addTask = async (folderId: string, title: string) => {
+    const s = await loadStore();
+    const next = {
+      ...s,
+      groups: s.groups.map((g) => ({
+        ...g,
+        folders: g.folders.map((f) => (f.id === folderId ? { ...f, tasks: [...(f.tasks ?? []), newTask(title)] } : f)),
+      })),
+    };
+    setStore(next);
+    await saveStore(next);
   };
 
   const setGroupExcluded = (groupId: string, ids: string[]) =>
@@ -339,20 +440,40 @@ export default function Dock() {
               </svg>
             </span>
             <div className="rail-groups" ref={railList}>
-              {railItems(store.groups, running).map((item) => {
-                if ("sep" in item) return <span key={`sep-${item.sep}`} data-flip={`sep-${item.sep}`} className="rail-sep" aria-hidden="true" />;
+              {railItems(sections, restClosed).map((item) => {
+                if ("sep" in item) {
+                  const rest = item.sep === "rest";
+                  return (
+                    <button
+                      key={`sep-${item.sep}`}
+                      data-flip={`sep-${item.sep}`}
+                      className={`rail-label ${item.sep}`}
+                      data-name={rest ? `${SECTION_HINT.rest} · clic para ${restClosed ? "mostrar" : "ocultar"}` : SECTION_HINT[item.sep]}
+                      aria-label={`${SECTION_LABEL[item.sep]}: ${item.count}`}
+                      aria-expanded={rest ? !restClosed : undefined}
+                      tabIndex={rest ? 0 : -1}
+                      onClick={rest ? toggleRest : undefined}
+                    >
+                      {SECTION_LABEL[item.sep]}
+                      {rest && <span className="rail-label-count">{restClosed ? `+${item.count}` : item.count}</span>}
+                    </button>
+                  );
+                }
                 const g = item;
+                const slot = sections.live.indexOf(g);
                 const icon = g.folders.map((f) => icons[f.path]).find(Boolean);
-                const tone = groupSummary(g, infos).tone;
+                const tasks = taskCount(g.folders);
+                const tone = taskTone(tasks);
                 const claude = topState(sessionsOf(g, sessions));
                 const on = active?.id === g.id;
                 const live = running.includes(g.id);
                 const atFront = live && frontId === g.id;
-                const name = [g.name, atFront && "al frente", claude && CLAUDE_LABEL[claude]].filter(Boolean).join(" · ");
+                const key = slot >= 0 && slot < 9 && `Ctrl+Alt+${slot + 1}`;
+                const name = [g.name, atFront && "al frente", taskLabel(tasks), claude && CLAUDE_LABEL[claude], key].filter(Boolean).join(" · ");
                 return (
                   <div key={g.id} data-flip={g.id} className={live ? "rail-item" : "rail-item idle"}>
                     <button
-                      className={["rail-tile", on && "active", live && "running", atFront && "front"].filter(Boolean).join(" ")}
+                      className={["rail-tile", on && "active", live && "running", atFront && "front", tone && "has-tasks"].filter(Boolean).join(" ")}
                       style={{ "--i": i++ } as CSSProperties}
                       data-name={name}
                       aria-label={name}
@@ -361,7 +482,7 @@ export default function Dock() {
                     >
                       {claude && <ClaudeGlow state={claude} />}
                       <span className="rail-face">{icon ? <img src={icon} alt="" /> : initials(g.name)}</span>
-                      {(tone === "warn" || tone === "info") && <span className={`rail-badge tone-${tone}`} aria-hidden="true" />}
+                      {tone && <TaskFoot open={tasks.todo + tasks.doing} tone={tone} />}
                     </button>
                     {live && (
                       <button className="rail-front" data-name="Traer al frente" aria-label={`Traer al frente las ventanas de ${g.name}`} onClick={() => front(g)}>
@@ -382,6 +503,17 @@ export default function Dock() {
               </button>
             </div>
             <span className="rail-sep" aria-hidden="true" />
+            {update.info && (
+              <button
+                className="rail-btn rail-update"
+                data-name={update.error ?? (update.installing ? "Actualizando…" : `Actualizar a la versión ${update.info.version}`)}
+                aria-label={`Actualizar a la versión ${update.info.version}`}
+                disabled={update.installing}
+                onClick={update.install}
+              >
+                {update.installing ? <span className="spinner dark" aria-hidden="true" /> : <IconDownload size={16} />}
+              </button>
+            )}
             <button
               className={bar ? "rail-btn pinned" : "rail-btn"}
               data-name={bar ? "Ocultar automáticamente" : "Fijar como barra"}
@@ -391,7 +523,7 @@ export default function Dock() {
             >
               <IconPin size={16} />
             </button>
-            <button className="rail-btn" data-name="Volver a la app" aria-label="Salir del modo trabajo" onClick={() => toApp()}>
+            <button className="rail-btn" data-name="Abrir CodeHub" aria-label="Abrir la app completa" onClick={() => toApp()}>
               <IconMaximize size={16} />
             </button>
           </nav>
@@ -420,6 +552,13 @@ export default function Dock() {
               excluded={excluded[group.id] ?? []}
               onExcluded={(ids) => setGroupExcluded(group.id, ids)}
               onConfigure={() => toApp(group.id)}
+              onTask={(folderId, taskId) => openTasks(group.id, folderId, taskId)}
+              onAddTask={addTask}
+              onClose={async () => {
+                setActive(null);
+                await closeGroup(group).catch(() => 0);
+                collapse();
+              }}
               onDone={collapse}
             />
           )}
@@ -435,6 +574,15 @@ export default function Dock() {
  */
 function ClaudeGlow({ state }: { state: ClaudeState }) {
   return <span className={`claude-glow ${state}`} aria-hidden="true" />;
+}
+
+/** Pie del ícono con las tareas abiertas: azul si hay algo en curso, ámbar si solo hay pendientes. */
+function TaskFoot({ open, tone }: { open: number; tone: "doing" | "todo" }) {
+  return (
+    <span className={open > 9 ? `rail-tasks tasks-${tone} long` : `rail-tasks tasks-${tone}`} aria-hidden="true">
+      {open} {open === 1 ? "tarea" : "tareas"}
+    </span>
+  );
 }
 
 /** Alineado con el ícono que lo abrió, pero siempre dentro de la pantalla. */
@@ -561,6 +709,72 @@ function AddPanel({ paths, top, store, icons, onConfirm, onCancel }: AddProps) {
   );
 }
 
+/** Cuántas tareas abiertas se listan en el panel; el resto se ve en la app. */
+const TASKS_SHOWN = 5;
+
+interface TasksProps {
+  group: Group;
+  /** Dónde va una tarea nueva: el primer proyecto marcado. */
+  target: Group["folders"][number] | undefined;
+  onTask: (folderId: string, taskId?: string) => void;
+  onAdd: (folderId: string, title: string) => Promise<void>;
+}
+
+/** Tareas en curso y pendientes del grupo (cada una abre su tablero en la app) y un campo para anotar una nueva. */
+function OpenTasks({ group, target, onTask, onAdd }: TasksProps) {
+  const [draft, setDraft] = useState("");
+  const open = group.folders
+    .flatMap((f) => (f.tasks ?? []).filter((t) => t.status !== "done").map((t) => ({ t, f })))
+    // En curso primero.
+    .sort((a, b) => Number(b.t.status === "doing") - Number(a.t.status === "doing"));
+  const many = group.folders.length > 1;
+
+  const add = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = draft.trim();
+    if (!title || !target) return;
+    setDraft("");
+    await onAdd(target.id, title);
+  };
+
+  if (!target && open.length === 0) return null;
+  return (
+    <section className="dp-tasks" aria-label="Tareas abiertas">
+      <div className="dp-list-head">
+        <span>Tareas</span>
+        {open.length > 0 && (
+          <button className="dp-all" onClick={() => onTask(open[0].f.id)}>
+            {open.length > TASKS_SHOWN ? `Ver las ${open.length}` : "Ver tablero"}
+          </button>
+        )}
+      </div>
+      {target && (
+        <form className="dp-task-new" onSubmit={add}>
+          <IconPlus size={13} />
+          <input
+            type="text"
+            value={draft}
+            placeholder={many ? `Nueva tarea en ${target.name}…` : "Nueva tarea…"}
+            aria-label={`Nueva tarea en ${target.name}`}
+            onChange={(e) => setDraft(e.target.value)}
+          />
+        </form>
+      )}
+      <ul className="dp-task-list">
+        {open.slice(0, TASKS_SHOWN).map(({ t, f }, n) => (
+          <li key={t.id} style={{ "--i": n } as CSSProperties}>
+            <button className="dp-task" onClick={() => onTask(f.id, t.id)} title={t.title}>
+              <span className={`dot task-dot-${t.status}`} aria-hidden="true" />
+              <span className="dp-task-title">{t.title}</span>
+              {many && <span className="dp-task-project">{f.name}</span>}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 interface PanelProps {
   group: Group;
   top: number;
@@ -574,19 +788,37 @@ interface PanelProps {
   excluded: string[];
   onExcluded: (ids: string[]) => void;
   onConfigure: () => void;
+  /** Abre las tareas de un proyecto en la app (y esa tarea, si hay). */
+  onTask: (folderId: string, taskId?: string) => void;
+  onAddTask: (folderId: string, title: string) => Promise<void>;
+  /** Cierra las ventanas del grupo. */
+  onClose: () => void;
   onDone: () => void;
 }
 
-/** Acciones rápidas de un grupo: elegir qué proyectos abrir y abrirlos. */
-function GroupPanel({ group, top, infos, icons, sessions, general, running, onFront, excluded, onExcluded, onConfigure, onDone }: PanelProps) {
+/** Acciones rápidas de un grupo: elegir qué proyectos abrir y abrirlos; si ya está abierto, traerlo o cerrarlo. */
+function GroupPanel(p: PanelProps) {
+  const { group, top, infos, icons, sessions, general, running, onFront, excluded, onExcluded, onConfigure, onTask, onDone } = p;
   const panel = useRef<HTMLDivElement>(null);
   const [y, setY] = useState(top);
   const [state, setState] = useState<"idle" | "busy" | "done">("idle");
+  /** Cerrar pide un segundo clic. */
+  const [closing, setClosing] = useState(false);
+  useEffect(() => {
+    if (!closing) return;
+    const t = window.setTimeout(() => setClosing(false), 3000);
+    return () => window.clearTimeout(t);
+  }, [closing]);
+
+  // El grupo que se está mirando es al que se suman las ventanas que se acomodan con Ctrl.
+  useEffect(() => {
+    invoke("use_group", { group: group.id }).catch(() => {});
+  }, [group.id]);
   const [message, setMessage] = useState<string | null>(null);
 
   const selected = group.folders.filter((f) => !excluded.includes(f.id));
   const all = selected.length === group.folders.length;
-  const summary = groupSummary(group, infos);
+  const tasks = taskCount(group.folders);
 
   usePanelY(panel, top, setY, [group.folders.length, message, sessions.length]);
 
@@ -616,9 +848,9 @@ function GroupPanel({ group, top, infos, icons, sessions, general, running, onFr
         </span>
         <div className="dp-title">
           <span className="dp-name">{group.name}</span>
-          <span className={`dp-sub tone-${summary.tone}`}>
-            <span className="dot" aria-hidden="true" />
-            {summary.label}
+          <span className="dp-sub">
+            <span className={`dot tasks-${taskTone(tasks) ?? "none"}`} aria-hidden="true" />
+            {taskLabel(tasks) ?? "Sin tareas pendientes"}
             {group.category && <span className="muted"> · {CATEGORY_LABEL[group.category]}</span>}
           </span>
         </div>
@@ -660,7 +892,8 @@ function GroupPanel({ group, top, infos, icons, sessions, general, running, onFr
             {group.folders.map((f, n) => {
               const on = !excluded.includes(f.id);
               const info = infos[f.path];
-              const s = folderSummary(info);
+              const own = taskCount([f]);
+              const label = taskLabel(own);
               return (
                 <li key={f.id} style={{ "--i": n } as CSSProperties}>
                   <label className={on ? "dp-row on" : "dp-row"}>
@@ -671,9 +904,7 @@ function GroupPanel({ group, top, infos, icons, sessions, general, running, onFr
                       <span className="dp-row-name">{f.name}</span>
                       <span className="dp-branch mono">{info?.isRepo ? info.branch : "sin git"}</span>
                     </span>
-                    <span className={`tone-${s.tone}`} title={s.label}>
-                      <span className="dot" aria-hidden="true" />
-                    </span>
+                    {label && <span className={`dot tasks-${taskTone(own)}`} title={label} aria-label={label} />}
                   </label>
                 </li>
               );
@@ -682,34 +913,49 @@ function GroupPanel({ group, top, infos, icons, sessions, general, running, onFr
         </>
       )}
 
+      <OpenTasks group={group} target={selected[0] ?? group.folders[0]} onTask={onTask} onAdd={p.onAddTask} />
+
       {message && <div className="dp-msg" role="alert">{message}</div>}
 
-      <div className="dp-actions">
-        {running && (
-          <button className="btn-ghost dp-front" onClick={onFront}>
-            <IconFront size={14} />
-            Al frente
+      {running ? (
+        <div className="dp-actions">
+          <button
+            className={closing ? "btn-ghost dp-front dp-close confirm" : "btn-ghost dp-front dp-close"}
+            onClick={() => (closing ? p.onClose() : setClosing(true))}
+          >
+            <IconX size={14} />
+            {closing ? "¿Cerrar todo?" : "Cerrar"}
           </button>
-        )}
-        <button className={state === "done" ? "btn-primary dp-open done" : "btn-primary dp-open"} disabled={selected.length === 0 || state !== "idle"} onClick={open}>
-          {state === "busy" ? (
-            <>
-              <span className="spinner" aria-hidden="true" />
-              Abriendo…
-            </>
-          ) : state === "done" ? (
-            <>
-              <IconCheck size={15} strokeWidth={2.5} />
-              Abierto
-            </>
-          ) : (
-            <>
-              <IconPlay size={14} />
-              {all ? "Abrir grupo" : `Abrir ${selected.length} de ${group.folders.length}`}
-            </>
-          )}
-        </button>
-      </div>
+          <IconButton label="Volver a abrir lo marcado" tip="Volver a abrir" onClick={open}>
+            {state === "busy" ? <span className="spinner dark" aria-hidden="true" /> : <IconPlay size={14} />}
+          </IconButton>
+          <button className="btn-primary dp-open" onClick={onFront}>
+            <IconFront size={14} />
+            Traer al frente
+          </button>
+        </div>
+      ) : (
+        <div className="dp-actions">
+          <button className={state === "done" ? "btn-primary dp-open done" : "btn-primary dp-open"} disabled={selected.length === 0 || state !== "idle"} onClick={open}>
+            {state === "busy" ? (
+              <>
+                <span className="spinner" aria-hidden="true" />
+                Abriendo…
+              </>
+            ) : state === "done" ? (
+              <>
+                <IconCheck size={15} strokeWidth={2.5} />
+                Abierto
+              </>
+            ) : (
+              <>
+                <IconPlay size={14} />
+                {all ? "Abrir grupo" : `Abrir ${selected.length} de ${group.folders.length}`}
+              </>
+            )}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

@@ -16,6 +16,7 @@ use std::{
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use crate::notify;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 const PORT: u16 = 47821;
@@ -77,11 +78,20 @@ fn apply(app: &AppHandle, body: &Value) {
         }
         _ => return,
     };
+    let mut changed = None;
     if let Ok(mut m) = app.state::<Sessions>().0.lock() {
         let cwd = if cwd.is_empty() { m.get(id).map(|s| s.cwd.clone()).unwrap_or_default() } else { cwd.to_string() };
+        let before = m.get(id).map(|s| s.state);
+        if before != Some(state) {
+            changed = Some(cwd.clone());
+        }
         m.insert(id.to_string(), Session { id: id.to_string(), cwd, state, at: now() });
     }
     broadcast(app);
+    // Aviso en pantalla cuando termina o pide algo (no cuando empieza a trabajar, que lo pediste vos).
+    if let (Some(cwd), "waiting" | "done") = (changed, state) {
+        notify::alert(app, notify::Alert { id: id.to_string(), cwd, state, message: field("message").to_string() });
+    }
 }
 
 /// Lee un POST /claude mínimo y responde 204.
