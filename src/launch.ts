@@ -56,8 +56,19 @@ export type Mode = "full" | "work";
 /** Cómo se muestra el modo trabajo: una pestaña que se despliega al acercar el mouse, o una barra fija. */
 export type DockStyle = "auto" | "bar";
 
+/** Contra qué borde de la pantalla va el dock. */
+export type DockEdge = "left" | "right" | "top" | "bottom";
+
+export const DOCK_EDGES: { id: DockEdge; label: string }[] = [
+  { id: "left", label: "Izquierda" },
+  { id: "right", label: "Derecha" },
+  { id: "top", label: "Arriba" },
+  { id: "bottom", label: "Abajo" },
+];
+
 export const MODE_KEY = "codehub.mode";
 const STYLE_KEY = "codehub.dock.style";
+const EDGE_KEY = "codehub.dock.edge";
 
 function remember(key: string, value: string) {
   try {
@@ -86,7 +97,7 @@ export function rememberMode(mode: Mode): void {
  */
 export function setMode(mode: Mode, { hideApp = true }: { hideApp?: boolean } = {}): Promise<void> {
   rememberMode(mode);
-  return invoke("set_mode", { mode, bar: savedDockStyle() === "bar", hideApp });
+  return invoke("set_mode", { mode, bar: savedDockStyle() === "bar", edge: savedDockEdge(), hideApp });
 }
 
 /** Muestra la app completa sin apagar el modo trabajo: el dock sigue al lado. */
@@ -107,9 +118,19 @@ export function savedDockStyle(): DockStyle {
   return recall(STYLE_KEY) === "bar" ? "bar" : "auto";
 }
 
+export function savedDockEdge(): DockEdge {
+  const edge = recall(EDGE_KEY);
+  return DOCK_EDGES.some((e) => e.id === edge) ? (edge as DockEdge) : "left";
+}
+
+/** Cambia el estilo o el borde del dock. Si el modo trabajo está activo se aplica al momento (sin esconder la app). */
+export function setDockPrefs({ style, edge }: { style?: DockStyle; edge?: DockEdge }): Promise<void> {
+  if (style) remember(STYLE_KEY, style);
+  if (edge) remember(EDGE_KEY, edge);
+  return savedMode() === "work" ? setMode("work", { hideApp: false }) : Promise.resolve();
+}
+
 /** Cambia el estilo del dock. */
 export function setDockStyle(style: DockStyle): Promise<void> {
-  remember(STYLE_KEY, style);
-  // Cambiar el estilo desde el dock no esconde la app si estaba abierta.
-  return setMode("work", { hideApp: false });
+  return setDockPrefs({ style });
 }

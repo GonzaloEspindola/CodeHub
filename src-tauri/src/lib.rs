@@ -48,22 +48,35 @@ fn git(path: &str, args: &[&str]) -> Option<String> {
     }
 }
 
+/// Rama, cambios y commits sin push a partir de `git status --porcelain=v2 --branch`. Sin salida = no es un repo.
+fn parse_status(out: Option<&str>) -> GitInfo {
+    let Some(out) = out else {
+        return GitInfo { is_repo: false, branch: String::new(), changes: 0, ahead: 0 };
+    };
+    let (mut branch, mut changes, mut ahead) = (String::from("HEAD"), 0, 0);
+    for line in out.lines() {
+        if let Some(head) = line.strip_prefix("# branch.head ") {
+            if head != "(detached)" {
+                branch = head.to_string();
+            }
+        } else if let Some(ab) = line.strip_prefix("# branch.ab ") {
+            ahead = ab.split_whitespace().next().and_then(|a| a.trim_start_matches('+').parse().ok()).unwrap_or(0);
+        } else if !line.starts_with('#') && !line.is_empty() {
+            changes += 1;
+        }
+    }
+    GitInfo { is_repo: true, branch, changes, ahead }
+}
+
+/// Un solo proceso de git (antes eran cuatro). `--no-optional-locks` evita trabar el índice mientras el usuario usa
+/// git en esa carpeta. Corre fuera del runtime async: lanzar procesos bloquea el hilo.
 #[tauri::command]
 async fn git_info(path: String) -> GitInfo {
-    let is_repo = git(&path, &["rev-parse", "--is-inside-work-tree"]).as_deref() == Some("true");
-    if !is_repo {
-        return GitInfo { is_repo: false, branch: String::new(), changes: 0, ahead: 0 };
-    }
-    let branch = git(&path, &["branch", "--show-current"])
-        .filter(|b| !b.is_empty())
-        .unwrap_or_else(|| "HEAD".to_string());
-    let changes = git(&path, &["status", "--porcelain"])
-        .map(|s| s.lines().count() as u32)
-        .unwrap_or(0);
-    let ahead = git(&path, &["rev-list", "--count", "@{u}..HEAD"])
-        .and_then(|s| s.trim().parse().ok())
-        .unwrap_or(0);
-    GitInfo { is_repo, branch, changes, ahead }
+    tauri::async_runtime::spawn_blocking(move || {
+        parse_status(git(&path, &["--no-optional-locks", "status", "--porcelain=v2", "--branch"]).as_deref())
+    })
+    .await
+    .unwrap_or(GitInfo { is_repo: false, branch: String::new(), changes: 0, ahead: 0 })
 }
 
 // ---------- Detalle del repositorio ----------
@@ -205,6 +218,11 @@ fn read_manifests(root: &Path, d: &mut RepoDetails) {
 
 #[tauri::command]
 async fn repo_details(path: String) -> RepoDetails {
+    tauri::async_runtime::spawn_blocking(move || read_repo(&path)).await.unwrap_or_default()
+}
+
+fn read_repo(path: &str) -> RepoDetails {
+    let path = path.to_string();
     let mut d = RepoDetails::default();
     read_manifests(Path::new(&path), &mut d);
     d.is_repo = git(&path, &["rev-parse", "--is-inside-work-tree"]).as_deref() == Some("true");
@@ -345,7 +363,26 @@ fn icon_from_html(root: &Path) -> Option<PathBuf> {
 
 #[tauri::command]
 async fn find_icon(path: String) -> Option<String> {
-    let root = Path::new(&path);
+    tauri::async_runtime::spawn_blocking(move || read_icon(&path)).await.ok().flatten()
+}
+
+/// Abre la carpeta en el Explorador.
+#[tauri::command]
+fn open_folder(path: String) -> Result<(), String> {
+    if !Path::new(&path).is_dir() {
+        return Err(format!("No existe la carpeta {path}"));
+    }
+    #[cfg(windows)]
+    let opener = "explorer";
+    #[cfg(target_os = "macos")]
+    let opener = "open";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let opener = "xdg-open";
+    Command::new(opener).arg(&path).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+fn read_icon(path: &str) -> Option<String> {
+    let root = Path::new(path);
     let found = icon_from_html(root)
         .or_else(|| ICON_CANDIDATES.iter().map(|c| root.join(c)).find(|p| p.is_file()))?;
     let mime = mime_for(&found)?;
@@ -385,6 +422,7 @@ pub fn run() {
             repo_details,
             open_external,
             find_icon,
+            open_folder,
             store::load_store,
             store::save_store,
             store::data_location,
@@ -398,6 +436,7 @@ pub fn run() {
             dock::set_mode,
             dock::show_app,
             dock::dock_layout,
+            dock::dock_cursor,
             claude::claude_sessions,
             claude::claude_ack,
             claude::claude_hooks,
@@ -445,4 +484,21 @@ pub fn run() {
                 dock::release(app);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_porcelain_v2_status() {
+        let out = "# branch.oid abc\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +2 -1\n1 .M N... 100644 100644 100644 a b src/a.rs\n? nuevo.txt";
+        let i = parse_status(Some(out));
+        assert!(i.is_repo);
+        assert_eq!((i.branch.as_str(), i.changes, i.ahead), ("main", 2, 2));
+        // Sin upstream no hay branch.ab; desacoplado queda «HEAD».
+        let i = parse_status(Some("# branch.oid abc\n# branch.head (detached)"));
+        assert_eq!((i.branch.as_str(), i.changes, i.ahead), ("HEAD", 0, 0));
+        assert!(!parse_status(None).is_repo);
+    }
 }

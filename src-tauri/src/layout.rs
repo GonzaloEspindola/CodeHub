@@ -86,6 +86,15 @@ fn title_has(title: &str, names: &[String]) -> bool {
     title.split(" - ").map(str::trim).any(|part| names.iter().any(|n| part.eq_ignore_ascii_case(n.trim())))
 }
 
+/// Igual que `role_of`, pero mira el título primero: averiguar el ejecutable abre el proceso, y casi ninguna ventana
+/// tiene un título que coincida.
+fn role_of_win(w: &win::Win, track: &Track) -> Option<Role> {
+    if !title_has(&w.title, &track.editors) && !title_has(&w.title, &track.terminals) {
+        return None;
+    }
+    role_of(&w.exe(), &w.title, track)
+}
+
 fn role_of(exe: &str, title: &str, track: &Track) -> Option<Role> {
     if EDITORS.contains(&exe) && title_has(title, &track.editors) {
         Some(Role::Editor)
@@ -188,9 +197,12 @@ pub fn after_launch(app: AppHandle, group: String, track: Track, zones: Option<Z
         let mut done: HashSet<isize> = HashSet::new();
         while Instant::now() < deadline {
             for w in win::list() {
-                let Some(role) = role_of(&w.exe, &w.title, &track) else { continue };
+                if done.contains(&w.hwnd) {
+                    continue;
+                }
+                let Some(role) = role_of_win(&w, &track) else { continue };
                 if done.insert(w.hwnd) {
-                    log::info!("Ventana {role:?} del grupo {group}: «{}» ({})", w.title, w.exe);
+                    log::info!("Ventana {role:?} del grupo {group}: «{}»", w.title);
                     record(&group, role, w.hwnd);
                     place_in(&app, w.hwnd, zone(&zones, role));
                     refresh(&app);
@@ -210,7 +222,10 @@ pub fn snapshot() -> HashSet<isize> {
 /// `before`. Si el navegador no se conoce, o la abrió como pestaña, la del navegador que quedó adelante.
 pub fn after_browser(app: AppHandle, group: String, zones: Option<Zones>, before: HashSet<isize>, exe: Option<String>) {
     thread::spawn(move || {
-        let is_browser = |w: &win::Win| exe.as_deref().map_or(BROWSERS.contains(&w.exe.as_str()), |e| w.exe == e);
+        let is_browser = |w: &win::Win| {
+            let we = w.exe();
+            exe.as_deref().map_or(BROWSERS.contains(&we.as_str()), |e| we == e)
+        };
         let deadline = Instant::now() + Duration::from_secs(12);
         let mut found = None;
         while found.is_none() && Instant::now() < deadline {
@@ -293,18 +308,23 @@ pub struct GroupTrack {
     track: Track,
 }
 
-/// Reconoce ventanas que ya estaban abiertas (por ejemplo, al iniciar CodeHub con VS Code abierto).
+/// Reconoce ventanas que ya estaban abiertas (por ejemplo, al iniciar CodeHub con VS Code abierto). Recorre todas
+/// las ventanas del sistema: corre fuera del hilo principal para no trabar la interfaz.
 #[tauri::command]
-pub fn track_windows(app: AppHandle, groups: Vec<GroupTrack>) -> Vec<String> {
-    for w in win::list() {
-        for g in &groups {
-            if let Some(role) = role_of(&w.exe, &w.title, &g.track) {
-                record(&g.id, role, w.hwnd);
+pub async fn track_windows(app: AppHandle, groups: Vec<GroupTrack>) -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        for w in win::list() {
+            for g in &groups {
+                if let Some(role) = role_of_win(&w, &g.track) {
+                    record(&g.id, role, w.hwnd);
+                }
             }
         }
-    }
-    refresh(&app);
-    active_groups()
+        refresh(&app);
+        active_groups()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -373,8 +393,13 @@ mod win {
     pub struct Win {
         pub hwnd: isize,
         pub title: String,
-        /// Nombre del ejecutable en minúsculas, por ejemplo «code.exe».
-        pub exe: String,
+    }
+
+    impl Win {
+        /// Nombre del ejecutable en minúsculas, por ejemplo «code.exe». Abre el proceso: se pide solo si hace falta.
+        pub fn exe(&self) -> String {
+            exe_of(h(self.hwnd))
+        }
     }
 
     fn h(hwnd: isize) -> HWND {
@@ -434,7 +459,7 @@ mod win {
                     if n <= 0 {
                         return None;
                     }
-                    Some(Win { hwnd, title: String::from_utf16_lossy(&buf[..n as usize]), exe: exe_of(w) })
+                    Some(Win { hwnd, title: String::from_utf16_lossy(&buf[..n as usize]) })
                 }
             })
             .collect()
@@ -523,7 +548,11 @@ mod win {
     pub struct Win {
         pub hwnd: isize,
         pub title: String,
-        pub exe: String,
+    }
+    impl Win {
+        pub fn exe(&self) -> String {
+            String::new()
+        }
     }
     pub fn list() -> Vec<Win> {
         Vec::new()

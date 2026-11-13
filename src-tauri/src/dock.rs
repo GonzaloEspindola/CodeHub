@@ -1,32 +1,87 @@
-//! Modo trabajo: la ventana principal se oculta y queda el dock, una ventana sin bordes pegada al borde izquierdo.
-//! Tiene dos estilos: oculto (una pestaña que se despliega al acercar el mouse) y barra fija, que reserva su franja
-//! de pantalla como la barra de tareas de Windows (las ventanas maximizadas ocupan el resto).
+//! Modo trabajo: la ventana principal se oculta y queda el dock, una ventana sin bordes pegada a un borde de la
+//! pantalla (izquierda, derecha, arriba o abajo). Tiene dos estilos: oculto (una pestaña que se despliega al acercar
+//! el mouse) y barra fija, que reserva su franja de pantalla como la barra de tareas de Windows (las ventanas
+//! maximizadas ocupan el resto).
 
+use serde::Serialize;
 use std::{
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU8, Ordering},
     thread,
     time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, WebviewWindow};
 
-/// Plegado: solo la pestaña del borde (en píxeles lógicos).
+/// Plegado: la pestaña del borde (grosor y largo, en píxeles lógicos).
 const HANDLE: (f64, f64) = (18.0, 96.0);
-/// Barra fija: el ancho de la franja reservada.
-const BAR_WIDTH: f64 = 76.0;
-/// Desplegado: la barra de grupos más el panel de acciones rápidas, a todo el alto.
-const OPEN_WIDTH: f64 = 420.0;
+/// Barra fija: el grosor de la franja reservada.
+const BAR: f64 = 76.0;
+/// Desplegado contra un costado: la barra más el panel al lado, a todo el alto.
+const OPEN_SIDE: f64 = 420.0;
+/// Desplegado arriba o abajo: la barra más el panel debajo (o encima), a todo el ancho.
+const OPEN_ROW: f64 = 600.0;
+
+/// Contra qué borde de la pantalla va el dock.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Edge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl Edge {
+    fn parse(s: &str) -> Edge {
+        match s {
+            "right" => Edge::Right,
+            "top" => Edge::Top,
+            "bottom" => Edge::Bottom,
+            _ => Edge::Left,
+        }
+    }
+
+    fn load() -> Edge {
+        match EDGE.load(Ordering::SeqCst) {
+            1 => Edge::Right,
+            2 => Edge::Top,
+            3 => Edge::Bottom,
+            _ => Edge::Left,
+        }
+    }
+
+    fn store(self) {
+        EDGE.store(self as u8, Ordering::SeqCst);
+    }
+
+    /// Arriba o abajo: la barra es una fila.
+    fn row(self) -> bool {
+        matches!(self, Edge::Top | Edge::Bottom)
+    }
+}
 
 /// Si el dock está como barra fija (y no como pestaña oculta).
-static BAR: AtomicBool = AtomicBool::new(false);
+static BAR_STYLE: AtomicBool = AtomicBool::new(false);
 /// Si está en modo trabajo (dock) y no en la app completa.
 static WORK: AtomicBool = AtomicBool::new(false);
+static EDGE: AtomicU8 = AtomicU8::new(0);
 
 pub fn bar() -> bool {
-    BAR.load(Ordering::SeqCst)
+    BAR_STYLE.load(Ordering::SeqCst)
 }
 
 pub fn work() -> bool {
     WORK.load(Ordering::SeqCst)
+}
+
+/// El borde actual, como lo recibe `set_mode`.
+pub fn edge_name() -> String {
+    match Edge::load() {
+        Edge::Left => "left",
+        Edge::Right => "right",
+        Edge::Top => "top",
+        Edge::Bottom => "bottom",
+    }
+    .to_string()
 }
 
 fn window(app: &AppHandle, label: &str) -> Result<WebviewWindow, String> {
@@ -41,12 +96,41 @@ fn monitor_of(win: &WebviewWindow) -> Result<Monitor, String> {
         .ok_or_else(|| "No se encontró ningún monitor.".to_string())
 }
 
+/// Un rectángulo en píxeles físicos: izquierda, arriba, derecha, abajo.
+#[derive(Clone, Copy, Debug)]
+struct Rect {
+    l: i32,
+    t: i32,
+    r: i32,
+    b: i32,
+}
+
+/// Lo que ocupa el dock desplegado a partir de la franja `rc` pegada al borde: se agranda hacia adentro.
+fn grow(rc: Rect, edge: Edge, depth: i32) -> Rect {
+    match edge {
+        Edge::Left => Rect { r: rc.l + depth, ..rc },
+        Edge::Right => Rect { l: rc.r - depth, ..rc },
+        Edge::Top => Rect { b: rc.t + depth, ..rc },
+        Edge::Bottom => Rect { t: rc.b - depth, ..rc },
+    }
+}
+
+fn apply(dock: &WebviewWindow, rc: Rect) -> Result<(), String> {
+    dock.set_size(PhysicalSize::new((rc.r - rc.l).max(1) as u32, (rc.b - rc.t).max(1) as u32))
+        .map_err(|e| e.to_string())?;
+    dock.set_position(PhysicalPosition::new(rc.l, rc.t)).map_err(|e| e.to_string())
+}
+
 #[cfg(windows)]
 mod appbar {
+    use super::{Edge, Rect};
     use std::sync::atomic::{AtomicBool, Ordering};
     use windows_sys::Win32::{
         Foundation::{HWND, RECT},
-        UI::Shell::{SHAppBarMessage, ABE_LEFT, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA},
+        UI::Shell::{
+            SHAppBarMessage, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS,
+            APPBARDATA,
+        },
     };
 
     static REGISTERED: AtomicBool = AtomicBool::new(false);
@@ -61,9 +145,8 @@ mod appbar {
         d
     }
 
-    /// Reserva el rectángulo pedido contra el borde izquierdo; devuelve el que Windows concede.
-    pub fn reserve(hwnd: HWND, wanted: RECT) -> RECT {
-        let width = wanted.right - wanted.left;
+    /// Reserva la franja pedida contra `edge` (de grosor `thick`); devuelve la que Windows concede.
+    pub fn reserve(hwnd: HWND, edge: Edge, wanted: Rect, thick: i32) -> Rect {
         let mut d = data(hwnd);
         // SAFETY: `d` vive durante cada llamada y `hwnd` es la ventana del dock.
         unsafe {
@@ -71,13 +154,24 @@ mod appbar {
                 d.uCallbackMessage = CALLBACK;
                 SHAppBarMessage(ABM_NEW, &mut d);
             }
-            d.uEdge = ABE_LEFT;
-            d.rc = wanted;
+            d.uEdge = match edge {
+                Edge::Left => ABE_LEFT,
+                Edge::Right => ABE_RIGHT,
+                Edge::Top => ABE_TOP,
+                Edge::Bottom => ABE_BOTTOM,
+            };
+            d.rc = RECT { left: wanted.l, top: wanted.t, right: wanted.r, bottom: wanted.b };
+            // Windows corre el rectángulo si hay otra barra (la de tareas) en ese borde; el grosor se repone después.
             SHAppBarMessage(ABM_QUERYPOS, &mut d);
-            d.rc.right = d.rc.left + width;
+            match edge {
+                Edge::Left => d.rc.right = d.rc.left + thick,
+                Edge::Right => d.rc.left = d.rc.right - thick,
+                Edge::Top => d.rc.bottom = d.rc.top + thick,
+                Edge::Bottom => d.rc.top = d.rc.bottom - thick,
+            }
             SHAppBarMessage(ABM_SETPOS, &mut d);
         }
-        d.rc
+        Rect { l: d.rc.left, t: d.rc.top, r: d.rc.right, b: d.rc.bottom }
     }
 
     pub fn release(hwnd: HWND) {
@@ -89,35 +183,54 @@ mod appbar {
     }
 }
 
-/// Barra fija: reserva la franja izquierda del monitor y ubica el dock ahí (angosto, o ancho con el panel abierto).
-#[cfg(windows)]
-fn place_bar(dock: &WebviewWindow, monitor: &Monitor, open: bool) -> Result<(), String> {
-    use windows_sys::Win32::Foundation::RECT;
-    let scale = monitor.scale_factor();
-    let px = |v: f64| (v * scale).round() as i32;
-    let (mon, area) = (monitor.position(), monitor.work_area());
-    // A lo alto del área de trabajo, para no quedar debajo de una barra de tareas abajo o arriba.
-    let wanted = RECT {
-        left: mon.x,
-        top: area.position.y,
-        right: mon.x + px(BAR_WIDTH),
-        bottom: area.position.y + area.size.height as i32,
-    };
-    let hwnd = dock.hwnd().map_err(|e| e.to_string())?.0 as windows_sys::Win32::Foundation::HWND;
-    let rc = appbar::reserve(hwnd, wanted);
-    let width = if open { px(OPEN_WIDTH) } else { rc.right - rc.left };
-    dock.set_size(PhysicalSize::new(width as u32, (rc.bottom - rc.top) as u32)).map_err(|e| e.to_string())?;
-    dock.set_position(PhysicalPosition::new(rc.left, rc.top)).map_err(|e| e.to_string())
+/// El monitor y su área de trabajo (sin barras), como rectángulos.
+fn bounds(monitor: &Monitor) -> (Rect, Rect) {
+    let (p, s) = (monitor.position(), monitor.size());
+    let a = monitor.work_area();
+    (
+        Rect { l: p.x, t: p.y, r: p.x + s.width as i32, b: p.y + s.height as i32 },
+        Rect {
+            l: a.position.x,
+            t: a.position.y,
+            r: a.position.x + a.size.width as i32,
+            b: a.position.y + a.size.height as i32,
+        },
+    )
 }
 
-/// Fuera de Windows no hay franja reservada: la barra flota pegada al borde.
+/// La franja contra el borde: pegada al borde del monitor y, a lo largo, dentro del área de trabajo (para no quedar
+/// debajo de la barra de tareas si está en otro borde).
+fn strip(mon: Rect, area: Rect, edge: Edge, thick: i32) -> Rect {
+    match edge {
+        Edge::Left => Rect { l: mon.l, t: area.t, r: mon.l + thick, b: area.b },
+        Edge::Right => Rect { l: mon.r - thick, t: area.t, r: mon.r, b: area.b },
+        Edge::Top => Rect { l: area.l, t: mon.t, r: area.r, b: mon.t + thick },
+        Edge::Bottom => Rect { l: area.l, t: mon.b - thick, r: area.r, b: mon.b },
+    }
+}
+
+fn open_depth(edge: Edge, px: impl Fn(f64) -> i32) -> i32 {
+    px(if edge.row() { OPEN_ROW } else { OPEN_SIDE })
+}
+
+/// Barra fija: reserva la franja del borde y ubica el dock ahí (angosto, o ancho con el panel abierto).
+#[cfg(windows)]
+fn place_bar(dock: &WebviewWindow, monitor: &Monitor, edge: Edge, open: bool) -> Result<(), String> {
+    let scale = monitor.scale_factor();
+    let px = |v: f64| (v * scale).round() as i32;
+    let (mon, area) = bounds(monitor);
+    let hwnd = dock.hwnd().map_err(|e| e.to_string())?.0 as windows_sys::Win32::Foundation::HWND;
+    let rc = appbar::reserve(hwnd, edge, strip(mon, area, edge, px(BAR)), px(BAR));
+    apply(dock, if open { grow(rc, edge, open_depth(edge, px)) } else { rc })
+}
+
+/// Fuera de Windows no hay franja reservada: la barra flota pegada al borde del área de trabajo.
 #[cfg(not(windows))]
-fn place_bar(dock: &WebviewWindow, monitor: &Monitor, open: bool) -> Result<(), String> {
-    let area = monitor.work_area();
-    let px = |v: f64| (v * monitor.scale_factor()).round() as u32;
-    let width = px(if open { OPEN_WIDTH } else { BAR_WIDTH });
-    dock.set_size(PhysicalSize::new(width, area.size.height)).map_err(|e| e.to_string())?;
-    dock.set_position(area.position).map_err(|e| e.to_string())
+fn place_bar(dock: &WebviewWindow, monitor: &Monitor, edge: Edge, open: bool) -> Result<(), String> {
+    let px = |v: f64| (v * monitor.scale_factor()).round() as i32;
+    let (_, area) = bounds(monitor);
+    let rc = strip(area, area, edge, px(BAR));
+    apply(dock, if open { grow(rc, edge, open_depth(edge, px)) } else { rc })
 }
 
 /// Libera la franja reservada por la barra fija, si la hay. Hay que llamarla antes de ocultar el dock o salir.
@@ -130,22 +243,32 @@ pub fn release(app: &AppHandle) {
     let _ = app;
 }
 
-/// Pestaña oculta: contra el borde izquierdo del área de trabajo (sin la barra de tareas) de `monitor`.
-fn place(dock: &WebviewWindow, monitor: &Monitor, open: bool) -> Result<(), String> {
-    if BAR.load(Ordering::SeqCst) {
-        return place_bar(dock, monitor, open);
-    }
-    let area = monitor.work_area();
-    let scale = monitor.scale_factor();
-    let px = |v: f64| (v * scale).round() as u32;
-    let (size, y) = if open {
-        (PhysicalSize::new(px(OPEN_WIDTH), area.size.height), area.position.y)
+/// La pestaña plegada: centrada sobre el borde del área de trabajo.
+fn handle_rect(area: Rect, edge: Edge, thick: i32, len: i32) -> Rect {
+    let s = strip(area, area, edge, thick);
+    if edge.row() {
+        let l = s.l + (s.r - s.l - len) / 2;
+        Rect { l, r: l + len, ..s }
     } else {
-        let h = px(HANDLE.1);
-        (PhysicalSize::new(px(HANDLE.0), h), area.position.y + (area.size.height.saturating_sub(h) / 2) as i32)
-    };
-    dock.set_size(size).map_err(|e| e.to_string())?;
-    dock.set_position(PhysicalPosition::new(area.position.x, y)).map_err(|e| e.to_string())
+        let t = s.t + (s.b - s.t - len) / 2;
+        Rect { t, b: t + len, ..s }
+    }
+}
+
+/// Ubica el dock según el estilo y el borde elegidos.
+fn place(dock: &WebviewWindow, monitor: &Monitor, open: bool) -> Result<(), String> {
+    let edge = Edge::load();
+    if bar() {
+        return place_bar(dock, monitor, edge, open);
+    }
+    let scale = monitor.scale_factor();
+    let px = |v: f64| (v * scale).round() as i32;
+    let (_, area) = bounds(monitor);
+    if open {
+        apply(dock, grow(strip(area, area, edge, 0), edge, open_depth(edge, px)))
+    } else {
+        apply(dock, handle_rect(area, edge, px(HANDLE.0), px(HANDLE.1)))
+    }
 }
 
 /// Muestra la app completa. No toca el dock: el modo trabajo sigue activo al lado.
@@ -157,21 +280,35 @@ pub fn show_app(app: AppHandle) -> Result<(), String> {
     main.set_focus().map_err(|e| e.to_string())
 }
 
-/// `work`: muestra el dock (como barra fija si `bar`) y, si `hide_app`, oculta la app completa. Cualquier otro
-/// valor apaga el modo trabajo (oculta el dock) y muestra la app.
+#[derive(Serialize, Clone)]
+struct Style {
+    bar: bool,
+    edge: Edge,
+}
+
+/// `work`: muestra el dock (como barra fija si `bar`, contra el borde `edge`) y, si `hide_app`, oculta la app
+/// completa. Cualquier otro valor apaga el modo trabajo (oculta el dock) y muestra la app.
 #[tauri::command]
-pub fn set_mode(app: AppHandle, mode: String, bar: bool, hide_app: Option<bool>) -> Result<(), String> {
-    log::info!("Modo {mode}{}", if mode == "work" && bar { " (barra fija)" } else { "" });
+pub fn set_mode(app: AppHandle, mode: String, bar: bool, edge: Option<String>, hide_app: Option<bool>) -> Result<(), String> {
+    let edge = edge.as_deref().map_or(Edge::Left, Edge::parse);
+    if mode == "work" {
+        log::info!("Modo trabajo ({edge:?}{})", if bar { ", barra fija" } else { "" });
+    } else {
+        log::info!("Modo {mode}");
+    }
     let main = window(&app, "main")?;
     let dock = window(&app, "dock")?;
     if mode == "work" {
         // Si ya estaba en modo trabajo (cambio de estilo), se queda en el monitor del dock.
         let anchor = if dock.is_visible().unwrap_or(false) { &dock } else { &main };
         let monitor = monitor_of(anchor)?;
-        if !bar {
+        // Al cambiar de borde (o al dejar la barra fija) se suelta la franja de antes, así el área de trabajo que se
+        // mide para la nueva no la descuenta.
+        if !bar || edge != Edge::load() {
             release(&app);
         }
-        BAR.store(bar, Ordering::SeqCst);
+        BAR_STYLE.store(bar, Ordering::SeqCst);
+        edge.store();
         WORK.store(true, Ordering::SeqCst);
         // Siempre encima, para que «Mostrar escritorio» (Win+D) no la tape; con una app en pantalla completa la barra
         // fija se corre atrás (ver `watch_fullscreen`).
@@ -179,7 +316,7 @@ pub fn set_mode(app: AppHandle, mode: String, bar: bool, hide_app: Option<bool>)
         // Primero en su lugar y después visible: si no, aparece un instante donde estaba (o donde Windows la pone).
         place(&dock, &monitor, false)?;
         dock.show().map_err(|e| e.to_string())?;
-        let _ = dock.emit_to("dock", "codehub-dock-style", bar);
+        let _ = dock.emit_to("dock", "codehub-dock-style", Style { bar, edge });
         if hide_app.unwrap_or(true) {
             main.hide().map_err(|e| e.to_string())?;
         }
@@ -198,6 +335,17 @@ pub fn dock_layout(app: AppHandle, open: bool) -> Result<(), String> {
     let dock = window(&app, "dock")?;
     let monitor = monitor_of(&dock)?;
     place(&dock, &monitor, open)
+}
+
+/// Dónde está el mouse respecto del dock, en píxeles lógicos. Una sola consulta para el control periódico del dock
+/// (antes eran tres: cursor, posición y escala).
+#[tauri::command]
+pub fn dock_cursor(app: AppHandle) -> Option<(f64, f64)> {
+    let dock = app.get_webview_window("dock")?;
+    let cursor = app.cursor_position().ok()?;
+    let origin = dock.outer_position().ok()?;
+    let scale = dock.scale_factor().ok()?;
+    Some(((cursor.x - origin.x as f64) / scale, (cursor.y - origin.y as f64) / scale))
 }
 
 /// La barra fija queda siempre encima, salvo cuando en su monitor hay una app en pantalla completa (un video, una
@@ -267,5 +415,42 @@ mod fullscreen {
 mod fullscreen {
     pub fn covers(_: tauri::PhysicalPosition<i32>, _: tauri::PhysicalSize<u32>) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MON: Rect = Rect { l: 0, t: 0, r: 1920, b: 1080 };
+    /// Barra de tareas abajo, de 48 px.
+    const AREA: Rect = Rect { l: 0, t: 0, r: 1920, b: 1032 };
+
+    #[test]
+    fn strips_hug_each_edge() {
+        let s = strip(MON, AREA, Edge::Left, 76);
+        assert_eq!((s.l, s.t, s.r, s.b), (0, 0, 76, 1032));
+        let s = strip(MON, AREA, Edge::Right, 76);
+        assert_eq!((s.l, s.r), (1844, 1920));
+        let s = strip(MON, AREA, Edge::Top, 76);
+        assert_eq!((s.l, s.t, s.r, s.b), (0, 0, 1920, 76));
+        let s = strip(MON, AREA, Edge::Bottom, 76);
+        assert_eq!((s.t, s.b), (1004, 1080));
+    }
+
+    #[test]
+    fn grows_inward() {
+        let g = grow(strip(MON, AREA, Edge::Bottom, 76), Edge::Bottom, 600);
+        assert_eq!((g.t, g.b), (480, 1080));
+        let g = grow(strip(MON, AREA, Edge::Right, 76), Edge::Right, 420);
+        assert_eq!((g.l, g.r), (1500, 1920));
+    }
+
+    #[test]
+    fn handle_is_centered_on_the_edge() {
+        let h = handle_rect(AREA, Edge::Top, 18, 96);
+        assert_eq!((h.l, h.t, h.r, h.b), (912, 0, 1008, 18));
+        let h = handle_rect(AREA, Edge::Right, 18, 96);
+        assert_eq!((h.l, h.r, h.t), (1902, 1920, 468));
     }
 }

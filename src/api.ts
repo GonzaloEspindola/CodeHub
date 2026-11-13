@@ -36,6 +36,11 @@ export function openExternal(url: string): Promise<void> {
   return invoke("open_external", { url });
 }
 
+/** Abre la carpeta en el Explorador. */
+export function openFolder(path: string): Promise<void> {
+  return invoke("open_folder", { path });
+}
+
 /** Favicon o logo del proyecto como data URL, si se encuentra. */
 export function findIcon(path: string): Promise<string | null> {
   return invoke<string | null>("find_icon", { path });

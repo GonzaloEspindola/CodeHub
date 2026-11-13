@@ -99,10 +99,6 @@ button.nav-item.active { background: var(--surface); }
 .update-progress span.indeterminate { width: 35% !important; animation: indeterminate 1.1s var(--ease-in-out) infinite; }
 @keyframes indeterminate { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
 
-/* En el dock: un botón con un punto verde, para que se note sin molestar. */
-.rail-btn.rail-update { color: var(--ink); }
-.rail-btn.rail-update::before { content: ""; position: absolute; top: 7px; right: 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--ok-dot); box-shadow: 0 0 0 2px var(--surface); }
-.rail-btn.rail-update:disabled::before { display: none; }
 .nav-dot { margin-left: auto; }
 /* Modo trabajo: un interruptor chico, porque puede estar activo con la app abierta. */
 .nav-switch { position: relative; width: 26px; height: 15px; margin-left: auto; flex: none; border-radius: 999px; background: var(--line-strong); transition: background-color var(--base) ease; }
@@ -111,144 +107,12 @@ button.nav-item.active { background: var(--surface); }
 .nav-item.work-mode.on .nav-switch { background: var(--ok-dot); }
 .nav-item.work-mode.on .nav-switch::after { translate: 11px 0; }
 
-/* ---------- Modo trabajo (dock) ---------- */
-
-/* La ventana del dock es transparente: solo se ve lo que se dibuja. */
-html.dock, html.dock body, html.dock #root { background: transparent; overflow: hidden; }
-html.dock body { user-select: none; }
-.dock-root { position: fixed; inset: 0; }
-
-/* Plegado: una pestaña chiquita contra el borde. */
-.dock-handle { position: absolute; left: 0; top: 50%; translate: 0 -50%; width: 9px; height: 64px; padding: 0; border: 0; border-radius: 0 10px 10px 0; background: rgba(28, 25, 23, .78); color: rgba(255, 255, 255, .9); display: grid; place-items: center; overflow: hidden; box-shadow: 0 4px 14px rgba(0, 0, 0, .22); transition: width var(--base) var(--ease), height var(--base) var(--ease), background-color var(--fast) ease; animation: handle-in var(--slow) var(--ease) both; }
-.dock-handle .icon { opacity: 0; transform: translateX(-4px); transition: opacity var(--fast) ease, transform var(--base) var(--ease); }
-.dock-handle:hover { width: 16px; height: 76px; background: #1c1917; }
-.dock-handle:hover .icon { opacity: 1; transform: none; }
-
-/* Desplegado: la barra flotante con los grupos y, al lado, el panel del grupo elegido. */
-.dock-zone { position: absolute; left: 0; top: 50%; translate: 0 -50%; padding: 8px; }
-.dock-rail { width: 76px; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 0 10px; border: 1px solid rgba(0, 0, 0, .08); border-radius: 18px; background: rgba(255, 255, 255, .98); box-shadow: 0 18px 50px -12px rgba(0, 0, 0, .35), 0 2px 8px rgba(0, 0, 0, .08); transform-origin: left center; animation: rail-in 260ms var(--ease) both; }
-.dock-root:not(.bar)[data-phase="closing"] .dock-rail, .dock-root[data-phase="closing"] .dock-panel { animation: rail-out var(--fast) var(--ease-in-out) both; }
-.rail-brand { width: 32px; height: 32px; border-radius: 10px; }
-.rail-groups { display: flex; flex-direction: column; align-items: center; gap: 6px; }
-.rail-sep { width: 26px; height: 1px; margin: 3px 0; flex: none; background: var(--line); }
-.rail-empty { padding: 6px 4px; font-size: 11px; color: var(--muted); text-align: center; }
-
-.rail-tile, .rail-btn { position: relative; width: 44px; height: 44px; flex: none; padding: 0; border: 0; border-radius: 12px; display: grid; place-items: center; }
-.rail-tile { background: var(--chip); color: var(--ink-2); font-size: 13px; font-weight: 600; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .04); transition: transform var(--base) var(--spring), box-shadow var(--base) ease, border-radius var(--base) var(--ease); animation: rise var(--slow) var(--ease) both; animation-delay: calc(60ms + min(var(--i, 0), 14) * 22ms); }
-.rail-face { width: 100%; height: 100%; display: grid; place-items: center; border-radius: inherit; transition: filter var(--base) ease, opacity var(--base) ease; }
-.rail-tile img { width: 100%; height: 100%; padding: 18%; object-fit: contain; border-radius: inherit; }
-/* Sin abrir: en gris y apagado, abajo de los activos. Al pasar el mouse (o elegirlo) recupera el color. */
-.rail-item.idle .rail-face { filter: grayscale(1); opacity: .5; }
-.rail-item.idle .rail-tile { background: transparent; box-shadow: inset 0 0 0 1px var(--line); }
-.rail-item.idle .rail-tile:hover .rail-face, .rail-item.idle .rail-tile.active .rail-face { filter: none; opacity: 1; }
-.rail-btn.rail-add { margin-top: 2px; border: 1.5px dashed var(--line-strong); color: var(--muted); transition: border-color var(--fast) ease, color var(--fast) ease, background-color var(--fast) ease, transform var(--base) var(--spring); }
-.rail-btn.rail-add:hover { border-color: var(--ink-2); border-style: solid; color: var(--ink); background: var(--hover); }
-.rail-tile:hover { transform: scale(1.07); }
-.rail-tile:active { transform: scale(.94); }
-.rail-tile.active { border-radius: 14px; box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--ink); }
-.rail-btn { background: transparent; color: var(--muted); }
-.rail-btn:hover { background: var(--hover); color: var(--ink); }
-.rail-btn:active { transform: scale(.92); }
-
-/* Marca a la izquierda del ícono: crece al pasar y queda alta en el elegido. */
-.rail-tile::before { content: ""; position: absolute; left: -12px; top: 50%; width: 4px; height: 0; border-radius: 0 4px 4px 0; background: var(--ink); translate: 0 -50%; transition: height var(--base) var(--spring); }
-.rail-tile:hover::before { height: 10px; }
-.rail-tile.active::before { height: 24px; }
-
-/* Nombre a la derecha del ícono. */
-.rail-tile::after, .rail-btn::after { content: attr(data-name); position: absolute; left: calc(100% + 14px); top: 50%; z-index: 5; padding: 5px 9px; border-radius: 7px; background: #1c1917; color: #fff; font-size: 12px; font-weight: 500; white-space: nowrap; pointer-events: none; opacity: 0; translate: -4px -50%; transition: opacity var(--fast) ease, translate var(--fast) var(--ease); }
-.rail-tile:hover::after, .rail-btn:hover::after { opacity: 1; translate: 0 -50%; transition-delay: 220ms; }
-.rail-tile.active::after { display: none; }
-/* Grupo con ventanas abiertas: marca baja a la izquierda (como la barra de tareas) y botón para traerlas al frente. */
-.rail-item { position: relative; }
-.rail-tile.running::before { height: 6px; }
-.rail-tile.running:hover::before { height: 10px; }
-/* Al frente: la marca más larga (como la app enfocada en la barra de tareas) y el ícono apenas elevado. */
-.rail-tile.running.front { background: var(--surface); box-shadow: 0 0 0 1px var(--line-strong), 0 2px 6px rgba(0, 0, 0, .08); }
-.rail-tile.running.front::before { height: 16px; }
-.rail-tile.running.active::before { height: 24px; }
-.rail-front { position: absolute; top: -5px; left: -5px; z-index: 2; width: 19px; height: 19px; padding: 0; border: 0; border-radius: 50%; background: var(--ink); color: #fff; display: grid; place-items: center; box-shadow: 0 0 0 2px var(--surface); animation: pop var(--base) var(--spring) both; transition: transform var(--base) var(--spring); }
-.rail-front:hover { transform: scale(1.15); }
-.rail-front:active { transform: scale(.92); }
-.rail-front::after { content: attr(data-name); position: absolute; left: calc(100% + 40px); top: 50%; z-index: 5; padding: 5px 9px; border-radius: 7px; background: #1c1917; color: #fff; font-size: 12px; font-weight: 500; white-space: nowrap; pointer-events: none; opacity: 0; translate: -4px -50%; transition: opacity var(--fast) ease, translate var(--fast) var(--ease); }
-.rail-front:hover::after { opacity: 1; translate: 0 -50%; transition-delay: 220ms; }
-.rail-item:has(.rail-front:hover) .rail-tile::after { opacity: 0; }
 /* Tareas abiertas: azul si hay algo en curso, ámbar si solo hay pendientes. */
 .dot.tasks-doing { background: var(--info-dot); }
 .dot.tasks-todo { background: var(--warn-dot); }
 .dot.tasks-none { background: var(--line-strong); }
-
-.dock-panel { position: absolute; left: 100%; width: 300px; display: flex; flex-direction: column; gap: 12px; padding: 14px; border: 1px solid rgba(0, 0, 0, .08); border-radius: 16px; background: var(--surface); box-shadow: 0 24px 60px -12px rgba(0, 0, 0, .35), 0 2px 8px rgba(0, 0, 0, .08); transform-origin: left top; animation: panel-in 220ms var(--ease) both; }
-.dp-head { display: flex; align-items: center; gap: 12px; }
-.tile.dp-tile { width: 36px; height: 36px; }
-.dp-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.dp-name { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dp-sub { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; }
-.dp-empty { margin: 0; }
-.dp-list-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
-.dp-all { padding: 2px 6px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-2); font-size: 12px; font-weight: 500; letter-spacing: 0; text-transform: none; }
-.dp-all:hover { background: var(--hover); color: var(--ink); }
-.dp-list { list-style: none; margin: 0 -4px; padding: 0; display: flex; flex-direction: column; gap: 2px; max-height: 50vh; overflow-y: auto; }
-.dp-list li { animation: rise var(--base) var(--ease) both; animation-delay: calc(40ms + min(var(--i, 0), 10) * 25ms); }
-.dp-row { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 9px; cursor: pointer; transition: background-color var(--fast) ease; }
-.dp-row:hover { background: var(--hover); }
-.dp-row:has(input:focus-visible) { outline: 2px solid var(--ink); outline-offset: -2px; }
-.dp-check { width: 18px; height: 18px; flex: none; border: 1.5px solid #c4c0b8; border-radius: 6px; color: #fff; display: grid; place-items: center; transition: background-color var(--fast) ease, border-color var(--fast) ease; }
-.dp-check .icon { animation: pop var(--base) var(--spring) both; }
-.dp-row.on .dp-check { border-color: var(--ink); background: var(--ink); }
-.dp-row .fav { width: 26px; height: 26px; border-radius: 7px; font-size: 10px; }
-.dp-row .fav, .dp-text { transition: opacity var(--base) ease; }
-.dp-row:not(.on) .fav, .dp-row:not(.on) .dp-text { opacity: .45; }
-.dp-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.dp-row-name { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dp-branch { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dp-msg { padding: 8px 10px; border: 1px solid #fde68a; border-radius: 8px; background: #fffbeb; color: #78350f; font-size: 12px; line-height: 1.5; animation: rise var(--base) var(--ease) both; }
-/* Tareas abiertas en el panel del dock. */
-.dp-tasks { display: flex; flex-direction: column; gap: 6px; }
-/* En el dock, pendiente es ámbar, como el punto de la barra. */
-html.dock .task-dot-todo { background: var(--warn-dot); }
-.dp-task-list { list-style: none; margin: 0 -4px; padding: 0; display: flex; flex-direction: column; gap: 1px; }
-.dp-task-list li { animation: rise var(--base) var(--ease) both; animation-delay: calc(40ms + min(var(--i, 0), 10) * 25ms); }
-.dp-task { width: 100%; display: flex; align-items: center; gap: 10px; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--ink-2); font: inherit; font-size: 13px; text-align: left; }
-.dp-task:hover { background: var(--hover); color: var(--ink); }
-.dp-task-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dp-task-project { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--muted); }
-.dp-actions { display: flex; gap: 8px; }
-.btn-primary.dp-open { flex: 1; height: 38px; }
-.btn-ghost.dp-front { height: 38px; flex: none; }
-
-/* Panel de agregar proyectos. */
-.tile.dp-add-tile { background: var(--chip); color: var(--ink-2); }
-.dp-radio { width: 16px; height: 16px; flex: none; border: 1.5px solid #c4c0b8; border-radius: 50%; transition: border-color var(--fast) ease, border-width var(--fast) var(--spring); }
-.dp-row.on .dp-radio { border: 5px solid var(--ink); }
-.dp-row:has(input:focus-visible) .dp-radio { outline: 2px solid var(--ink); outline-offset: 2px; }
-.dp-new { display: flex; flex-direction: column; gap: 8px; padding: 2px 8px 8px 34px; animation: rise var(--base) var(--ease) both; }
-.dp-new input { width: 100%; height: 32px; font-size: 13px; }
-.dp-cats { display: flex; gap: 6px; }
-.dp-cat { height: 26px; padding: 0 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--muted); font: inherit; font-size: 12px; font-weight: 500; transition: background-color var(--fast) ease, color var(--fast) ease, border-color var(--fast) ease; }
-.dp-cat:hover { border-color: var(--line-strong); color: var(--ink); }
-.dp-cat.cat-work[aria-checked="true"] { border-color: transparent; background: #edf2ff; color: #2457d6; }
-.dp-cat.cat-personal[aria-checked="true"] { border-color: transparent; background: #fbede6; color: #b4532f; }
-.dp-list-head.dp-sub-head { padding: 8px 8px 2px; list-style: none; }
-.rail-btn.rail-add.active { border-style: solid; border-color: var(--ink); color: var(--ink); background: var(--hover); }
-.btn-primary.dp-open:disabled { cursor: default; }
-.btn-primary.dp-open.done { background: var(--ok-dot); }
 .spinner { width: 14px; height: 14px; border: 2px solid rgba(255, 255, 255, .35); border-top-color: #fff; border-radius: 50%; animation: spin .7s linear infinite; }
 .spinner.dark { flex: none; border-color: rgba(0, 0, 0, .1); border-top-color: var(--ink-2); }
-
-/* Barra fija: pegada al borde a todo el alto, como la barra de tareas. La ventana se ensancha (transparente) al pasar
-   el mouse, para los nombres y el panel. */
-.dock-root.bar .dock-zone { top: 0; bottom: 0; translate: none; padding: 0; }
-.dock-root.bar .dock-rail { width: 76px; height: 100%; border: 0; border-right: 1px solid var(--line); border-radius: 0; background: var(--surface); box-shadow: 1px 0 12px rgba(0, 0, 0, .04); animation: bar-in var(--slow) var(--ease) both; }
-.dock-root.bar .rail-groups { flex: 1; }
-.dock-root.bar .dock-panel { margin-left: 8px; }
-.rail-btn.pinned { background: var(--chip); color: var(--ink); }
-
-/* La pestaña plegada se enciende cuando Claude terminó o necesita atención. */
-.dock-handle[data-attention] { width: 12px; animation: handle-in var(--slow) var(--ease) both, beacon 2.2s ease-in-out infinite; }
-.dock-handle[data-attention="done"] { --beacon: 22, 163, 74; background: var(--ok-dot); }
-.dock-handle[data-attention="waiting"] { --beacon: 217, 119, 6; background: var(--warn-dot); }
-.dock-handle[data-attention]:hover { width: 16px; }
 
 /* Claude Code sobre el ícono del grupo: gira mientras trabaja, ámbar si espera, verde si terminó. */
 .claude-mark { width: 16px; height: 16px; flex: none; border-radius: 50%; display: grid; place-items: center; color: #fff; font-size: 10px; font-weight: 700; line-height: 1; }
@@ -256,23 +120,6 @@ html.dock .task-dot-todo { background: var(--warn-dot); }
 .claude-mark.working::after { content: ""; width: 10px; height: 10px; box-sizing: border-box; border: 2px solid rgba(196, 98, 61, .22); border-top-color: #c4623d; border-radius: 50%; animation: spin .8s linear infinite; }
 .claude-mark.waiting { background: var(--warn-dot); }
 .claude-mark.done { background: var(--ok-dot); }
-
-/* En el dock, Claude se marca en el fondo del ícono, alrededor del logo. Trabajando: un brillo que gira. */
-.claude-glow { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none; animation: ring-in var(--slow) var(--ease) both; }
-.claude-glow::before { content: ""; position: absolute; inset: 0; border-radius: inherit; }
-.claude-glow.working { background: #fbeee8; box-shadow: inset 0 0 0 1.5px rgba(217, 119, 87, .35); }
-.claude-glow.working::before { inset: -40%; border-radius: 0; background: conic-gradient(from 0deg, transparent 0 55%, rgba(217, 119, 87, .6) 90%, transparent 100%); animation: spin 1.5s linear infinite; }
-.claude-glow.waiting { background: #fde9c4; box-shadow: inset 0 0 0 1.5px rgba(217, 119, 6, .5); animation: ring-in var(--slow) var(--ease) both, ring-pulse 1.4s ease-in-out infinite; }
-.claude-glow.done { background: #d9f4e2; box-shadow: inset 0 0 0 1.5px rgba(22, 163, 74, .45); }
-.rail-face { position: relative; z-index: 1; }
-
-.dp-claude { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-.dp-claude-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; background: #fbf5f2; animation: rise var(--base) var(--ease) both; }
-.dp-claude-icon { width: 26px; height: 26px; flex: none; border-radius: 7px; display: grid; place-items: center; background: #fbede6; color: #c4623d; }
-.dp-claude-row.waiting { background: #fffbeb; }
-.dp-claude-row.waiting .dp-claude-icon { background: #fef3c7; color: #b45309; }
-.dp-claude-row.done { background: #f0fdf4; }
-.dp-claude-row.done .dp-claude-icon { background: #dcfce7; color: #15803d; }
 
 /* En la lista de grupos de la app completa. */
 .claude-chip { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px 0 5px; border-radius: 999px; background: #fbf5f2; color: #9a4a2c; font-size: 12px; font-weight: 500; white-space: nowrap; animation: pop var(--base) var(--spring) both; }
@@ -342,14 +189,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--line-strong); border-bottom-widt
 .connect-how .mono { font-size: 11.5px; word-break: break-all; }
 .connect-ok { display: inline-flex; align-items: center; gap: 7px; margin-right: auto; font-size: 13px; font-weight: 500; color: var(--ok); }
 
-@keyframes handle-in { from { opacity: 0; transform: translateX(-100%); } }
-@keyframes rail-in { from { opacity: 0; transform: translateX(-28px) scale(.98); } }
-@keyframes rail-out { to { opacity: 0; transform: translateX(-20px) scale(.98); } }
-@keyframes panel-in { from { opacity: 0; transform: translateX(-10px) scale(.97); } }
 @keyframes spin { to { transform: rotate(360deg); } }
-@keyframes bar-in { from { opacity: 0; transform: translateX(-100%); } }
-@keyframes beacon { 50% { box-shadow: 0 0 0 5px rgba(var(--beacon), .22), 0 4px 14px rgba(0, 0, 0, .22); } }
-@keyframes ring-in { from { opacity: 0; transform: scale(.9); } }
 @keyframes ring-pulse { 50% { opacity: .45; } }
 
 /* ---------- Dock en modo oscuro ---------- */
@@ -372,59 +212,13 @@ html.dock {
   --danger: #f87171;
   color-scheme: dark;
 }
-html.dock .dock-rail { border-color: rgba(255, 255, 255, .07); background: rgba(24, 24, 27, .97); box-shadow: 0 18px 50px -12px rgba(0, 0, 0, .7), 0 2px 8px rgba(0, 0, 0, .4); }
-html.dock .dock-root.bar .dock-rail { background: #18181b; border-right-color: rgba(255, 255, 255, .06); box-shadow: 1px 0 16px rgba(0, 0, 0, .35); }
-html.dock .dock-panel { border-color: rgba(255, 255, 255, .08); box-shadow: 0 24px 60px -12px rgba(0, 0, 0, .7), 0 2px 8px rgba(0, 0, 0, .4); }
-html.dock .brand-mark { background: #f4f4f5; color: #18181b; }
-html.dock .rail-tile { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .05); }
-html.dock .rail-tile.active { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--ink); }
-html.dock .rail-tile.running.front { box-shadow: 0 0 0 1px var(--line-strong), 0 2px 8px rgba(0, 0, 0, .5); }
-html.dock .rail-front { border-color: #18181b; box-shadow: 0 0 0 2px #18181b; }
-html.dock .rail-front { color: #18181b; }
-html.dock .rail-tile::after, html.dock .rail-btn::after, html.dock .rail-front::after { background: #3f3f46; box-shadow: 0 6px 16px rgba(0, 0, 0, .4); }
 html.dock .btn-primary { color: #18181b; }
 html.dock .btn-primary:hover { background: #ffffff; }
 html.dock .btn-primary:disabled { background: #52525b; color: #a1a1aa; }
 html.dock .btn-primary.dp-open.done { color: #fff; }
 html.dock .spinner { border-color: rgba(0, 0, 0, .2); border-top-color: #18181b; }
 html.dock .spinner.dark { border-color: rgba(255, 255, 255, .15); border-top-color: var(--ink-2); }
-html.dock .dp-check { border-color: #52525b; color: #18181b; }
-html.dock .dp-radio { border-color: #52525b; }
-html.dock .dp-row.on .dp-radio { border-color: var(--ink); }
 html.dock .icon-btn:hover { background: var(--hover); }
-html.dock .dp-msg { border-color: rgba(251, 191, 36, .3); background: rgba(251, 191, 36, .1); color: #fcd34d; }
-html.dock .dp-claude-row { background: rgba(217, 119, 87, .1); }
-html.dock .dp-claude-icon { background: rgba(217, 119, 87, .18); color: #f0a080; }
-html.dock .dp-claude-row.waiting { background: rgba(217, 119, 6, .12); }
-html.dock .dp-claude-row.waiting .dp-claude-icon { background: rgba(217, 119, 6, .22); color: #fbbf24; }
-html.dock .dp-claude-row.done { background: rgba(22, 163, 74, .12); }
-html.dock .dp-claude-row.done .dp-claude-icon { background: rgba(22, 163, 74, .22); color: #4ade80; }
-html.dock .claude-glow.working { background: rgba(217, 119, 87, .16); }
-html.dock .claude-glow.waiting { background: rgba(217, 119, 6, .24); }
-html.dock .claude-glow.done { background: rgba(22, 163, 74, .2); }
-html.dock .dp-cat.cat-work[aria-checked="true"] { background: rgba(96, 165, 250, .16); color: #93c5fd; }
-html.dock .dp-cat.cat-personal[aria-checked="true"] { background: rgba(240, 160, 128, .16); color: #f0a080; }
-html.dock .dp-new input { border: 1px solid var(--line-strong); border-radius: 8px; padding: 0 10px; background: var(--bg); color: var(--ink); font: inherit; font-size: 13px; }
-html.dock .dp-new input:focus { border-color: var(--ink-2); outline: none; }
-/* Pulido de la barra: menos contraste en lo secundario, para que se lean los grupos y sus avisos. */
-html.dock .brand-mark.rail-brand { width: 36px; height: 36px; border-radius: 11px; background: linear-gradient(180deg, #2f2f35, #26262b); color: #e4e4e7; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .06), 0 0 0 1px rgba(255, 255, 255, .06); }
-html.dock .rail-sep { width: 28px; background: rgba(255, 255, 255, .07); }
-html.dock .rail-tile { background: #26262b; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05), 0 0 0 1px rgba(255, 255, 255, .04); }
-html.dock .rail-tile:hover { background: #2e2e34; }
-html.dock .rail-tile::before { background: #e4e4e7; }
-html.dock .rail-item.idle .rail-tile { background: #202024; box-shadow: none; }
-html.dock .rail-item.idle .rail-tile:hover { background: #2a2a2f; }
-html.dock .rail-item.idle .rail-face { opacity: .55; }
-html.dock .rail-front { top: -4px; left: -4px; width: 18px; height: 18px; border: 0; background: #3f3f46; color: #f4f4f5; box-shadow: 0 0 0 2px #18181b; }
-html.dock .rail-front:hover { background: #52525b; }
-html.dock .rail-btn { color: #8b8b94; }
-html.dock .rail-btn:hover { background: #26262b; color: #f4f4f5; }
-html.dock .rail-btn.pinned { background: #26262b; color: #e4e4e7; }
-html.dock .rail-btn.rail-add { border: 1.5px dashed rgba(255, 255, 255, .14); color: #71717a; }
-html.dock .rail-btn.rail-add:hover, html.dock .rail-btn.rail-add.active { border-color: rgba(255, 255, 255, .35); border-style: solid; color: #f4f4f5; background: #222226; }
-html.dock .dp-head { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
-html.dock .dp-sub { color: var(--muted); font-weight: 400; }
-html.dock .dock-panel .tile.dp-tile { background: #26262b; }
 
 /* ---------- Zonas al arrastrar con Ctrl ---------- */
 
@@ -887,42 +681,6 @@ html[data-nav="back"]::view-transition-new(page) { animation-name: page-in-back;
 .secret-input .icon-btn { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 30px; height: 30px; }
 .field input[type="password"]:focus { border-color: var(--ink); box-shadow: var(--ring); outline: none; }
 
-/* ---------- Dock: secciones, tarea rápida y cerrar ---------- */
-
-.rail-label { position: relative; width: 56px; height: 18px; flex: none; margin-top: 4px; padding: 0; border: 0; border-top: 1px solid var(--line); background: transparent; color: var(--muted); display: flex; align-items: flex-end; justify-content: center; gap: 3px; font-size: 9px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; cursor: default; }
-.rail-groups > .rail-label:first-child { margin-top: 0; border-top: 0; height: 12px; }
-.rail-label.rest { cursor: pointer; }
-.rail-label.rest:hover { color: var(--ink); }
-.rail-label-count { font-variant-numeric: tabular-nums; font-weight: 600; letter-spacing: 0; opacity: .8; }
-.rail-label::after { content: attr(data-name); position: absolute; left: calc(100% + 20px); top: 50%; z-index: 5; padding: 5px 9px; border-radius: 7px; background: #1c1917; color: #fff; font-size: 12px; font-weight: 500; letter-spacing: 0; text-transform: none; white-space: nowrap; pointer-events: none; opacity: 0; translate: -4px -50%; transition: opacity var(--fast) ease, translate var(--fast) var(--ease); }
-.rail-label:hover::after { opacity: 1; translate: 0 -50%; transition-delay: 220ms; }
-.rail-label.live { color: var(--ok-dot); }
-html.dock .rail-label { border-top-color: rgba(255, 255, 255, .07); color: #71717a; }
-html.dock .rail-label.live { color: #4ade80; }
-html.dock .rail-label.rest:hover { color: #e4e4e7; }
-
-.dp-task-new { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border: 1px dashed var(--line-strong); border-radius: 8px; color: var(--muted); }
-.dp-task-new:focus-within { border-style: solid; border-color: var(--ink-2); color: var(--ink); }
-.dp-task-new input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: transparent; color: var(--ink); font: inherit; font-size: 13px; outline: none; }
-.dp-task-new input::placeholder { color: var(--muted); }
-.dp-actions .icon-btn { height: 38px; width: 38px; flex: none; }
-.btn-ghost.dp-close.confirm { background: rgba(220, 38, 38, .14); color: #ef4444; }
-.btn-ghost.dp-close:hover { color: #ef4444; }
-
-/* Tareas abiertas como pie del ícono: el bloque sigue cuadrado y el pie es su franja de abajo. */
-.rail-tile { width: 52px; height: 52px; border-radius: 13px; }
-.rail-tile.has-tasks { grid-template-rows: minmax(0, 1fr) 16px; place-items: stretch; }
-.rail-tile.has-tasks .rail-face { min-height: 0; display: grid; place-items: center; }
-.rail-tile.has-tasks img { padding: 5px 10px 2px; }
-.rail-tasks { position: relative; z-index: 1; border-radius: 0 0 13px 13px; font-size: 9px; font-weight: 700; line-height: 16px; text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; box-shadow: inset 0 1px 0 rgba(0, 0, 0, .05); animation: fade var(--base) ease both; }
-.rail-tasks.long { font-size: 8px; letter-spacing: -.02em; }
-.rail-tasks.tasks-doing { background: rgba(37, 99, 235, .12); color: var(--info); }
-.rail-tasks.tasks-todo { background: rgba(217, 119, 6, .13); color: var(--warn); }
-.rail-tile.active .rail-tasks { border-radius: 0 0 14px 14px; }
-html.dock .rail-tasks { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05); }
-html.dock .rail-tasks.tasks-doing { background: rgba(96, 165, 250, .14); color: #93c5fd; }
-html.dock .rail-tasks.tasks-todo { background: rgba(251, 191, 36, .12); color: #fcd34d; }
-
 /* ---------- Avisos en pantalla (ventana «toast») ---------- */
 
 html.toast, html.toast body, html.toast #root { background: transparent; overflow: hidden; }
@@ -977,3 +735,46 @@ html.toast body { user-select: none; }
 .data-cloud h3 { margin: 0; font-size: 14px; font-weight: 600; }
 .data-cloud p { margin: 0; line-height: 1.6; }
 .data-actions { display: flex; gap: 8px; margin-top: 4px; }
+
+/* ---------- Configuración de la barra de trabajo ---------- */
+
+.dockcfg { display: flex; flex-direction: column; gap: 12px; }
+.dockcfg h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.dockcfg-pick { display: flex; align-items: center; gap: 20px; }
+/* Una pantalla en miniatura: cada borde es un botón; el elegido muestra la barra. */
+.dockcfg-screen { position: relative; width: 200px; height: 124px; flex: none; border-radius: 10px; background: linear-gradient(160deg, #eceae4, #e2dfd8); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .06), 0 0 0 5px #1c1917, 0 0 0 6px rgba(0, 0, 0, .1); }
+.dockcfg-edge { position: absolute; padding: 0; border: 0; background: transparent; display: grid; place-items: center; }
+.dockcfg-edge.at-left { left: 0; top: 18px; bottom: 18px; width: 36px; }
+.dockcfg-edge.at-right { right: 0; top: 18px; bottom: 18px; width: 36px; }
+.dockcfg-edge.at-top { top: 0; left: 36px; right: 36px; height: 34px; }
+.dockcfg-edge.at-bottom { bottom: 0; left: 36px; right: 36px; height: 34px; }
+.dockcfg-bar { display: flex; align-items: center; justify-content: center; gap: 4px; padding: 5px; border-radius: 6px; background: rgba(24, 24, 27, .14); opacity: .55; transition: background-color var(--fast) ease, opacity var(--fast) ease, transform var(--base) var(--spring); }
+.dockcfg-bar i { width: 7px; height: 7px; border-radius: 2px; background: rgba(24, 24, 27, .35); }
+.at-left .dockcfg-bar, .at-right .dockcfg-bar { flex-direction: column; }
+.dockcfg-edge:hover .dockcfg-bar { opacity: 1; background: rgba(24, 24, 27, .22); }
+.dockcfg-edge[aria-checked="true"] .dockcfg-bar { opacity: 1; background: #18181b; transform: scale(1.06); }
+.dockcfg-edge[aria-checked="true"] .dockcfg-bar i { background: #a1a1aa; }
+.dockcfg-edge[aria-checked="true"] .dockcfg-bar i:first-child { background: var(--ok-dot); }
+/* Fija: la barra ocupa el borde de punta a punta. */
+.dockcfg-screen.fixed .dockcfg-edge[aria-checked="true"] .dockcfg-bar { border-radius: 0; }
+.dockcfg-screen.fixed .at-left[aria-checked="true"], .dockcfg-screen.fixed .at-right[aria-checked="true"] { top: 0; bottom: 0; }
+.dockcfg-screen.fixed .at-top[aria-checked="true"], .dockcfg-screen.fixed .at-bottom[aria-checked="true"] { left: 0; right: 0; }
+.dockcfg-screen.fixed .at-left[aria-checked="true"] .dockcfg-bar, .dockcfg-screen.fixed .at-right[aria-checked="true"] .dockcfg-bar { height: 100%; }
+.dockcfg-screen.fixed .at-top[aria-checked="true"] .dockcfg-bar, .dockcfg-screen.fixed .at-bottom[aria-checked="true"] .dockcfg-bar { width: 100%; }
+.dockcfg-screen.fixed .at-left[aria-checked="true"] .dockcfg-bar { border-radius: 10px 0 0 10px; }
+.dockcfg-screen.fixed .at-right[aria-checked="true"] .dockcfg-bar { border-radius: 0 10px 10px 0; }
+.dockcfg-screen.fixed .at-top[aria-checked="true"] .dockcfg-bar { border-radius: 10px 10px 0 0; }
+.dockcfg-screen.fixed .at-bottom[aria-checked="true"] .dockcfg-bar { border-radius: 0 0 10px 10px; }
+.dockcfg-names { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.dockcfg-chip { height: 30px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--surface); color: var(--ink-2); font-size: 13px; font-weight: 500; }
+.dockcfg-chip:hover { border-color: #b8b4ac; color: var(--ink); }
+.dockcfg-chip[aria-checked="true"] { border-color: var(--ink); background: var(--ink); color: #fff; }
+.dockcfg-styles { display: flex; flex-direction: column; gap: 8px; }
+.dockcfg-style { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--surface); color: var(--ink); text-align: left; }
+.dockcfg-style > span:last-child { display: flex; flex-direction: column; gap: 2px; }
+.dockcfg-style:hover { border-color: #b8b4ac; }
+.dockcfg-style[aria-checked="true"] { border-color: var(--ink); box-shadow: var(--ring); }
+.dockcfg-style-name { font-size: 14px; font-weight: 600; }
+.dockcfg-radio { width: 16px; height: 16px; flex: none; margin-top: 2px; border: 1.5px solid #c4c0b8; border-radius: 50%; transition: border-width var(--fast) var(--spring), border-color var(--fast) ease; }
+.dockcfg-style[aria-checked="true"] .dockcfg-radio { border: 5px solid var(--ink); }
+.dockcfg-tips { margin: 0; line-height: 1.6; }

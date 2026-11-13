@@ -26,7 +26,7 @@ pub const AUTOSTART_ARG: &str = "--autostart";
 
 /// Entra al modo trabajo (oculta la app completa) y le avisa a la app, que es la que lo recuerda.
 fn enter_work(app: &AppHandle) {
-    match dock::set_mode(app.clone(), "work".to_string(), dock::bar(), Some(true)) {
+    match dock::set_mode(app.clone(), "work".to_string(), dock::bar(), Some(dock::edge_name()), Some(true)) {
         Ok(()) => {
             let _ = app.emit_to("main", "codehub-mode", "work");
         }
@@ -46,7 +46,7 @@ pub fn restore(app: &AppHandle) {
     if !dock::work() {
         return open_app(app);
     }
-    if let Err(e) = dock::set_mode(app.clone(), "work".to_string(), dock::bar(), Some(false)) {
+    if let Err(e) = dock::set_mode(app.clone(), "work".to_string(), dock::bar(), Some(dock::edge_name()), Some(false)) {
         log::error!("No se pudo mostrar el dock: {e}");
     }
 }

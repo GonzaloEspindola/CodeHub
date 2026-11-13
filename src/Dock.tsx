@@ -1,19 +1,40 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { emitTo, listen } from "@tauri-apps/api/event";
-import { cursorPosition, getCurrentWindow } from "@tauri-apps/api/window";
-import { STORE_CHANGED, findIcon, gitInfo, loadStore, pickFolders, saveStore } from "./api";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { STORE_CHANGED, findIcon, loadStore, openFolder, pickFolders, saveStore } from "./api";
 import { baseName, type Target } from "./AddFolderDialog";
 import { addFolders, freshPaths } from "./groups";
 import { CLAUDE_LABEL, ackClaude, ago, inFolder, sessionsOf, topState, useClaudeSessions, type ClaudeSession, type ClaudeState } from "./claude";
-import { IconCheck, IconChevron, IconDownload, IconFolderPlus, IconFront, IconMaximize, IconPin, IconPlay, IconPlus, IconSettings, IconSparkles, IconX } from "./icons";
+import {
+  IconCheck,
+  IconChevron,
+  IconCode,
+  IconDownload,
+  IconFolder,
+  IconFolderPlus,
+  IconFront,
+  IconGlobe,
+  IconList,
+  IconMaximize,
+  IconNotes,
+  IconPin,
+  IconPlay,
+  IconPlus,
+  IconSettings,
+  IconSparkles,
+  IconTerminal,
+  IconX,
+} from "./icons";
 import { closeGroup, focusGroup, useActiveGroups, useFrontGroup } from "./layout";
-import { launchGroup, savedDockStyle, setDockStyle, showApp } from "./launch";
+import { launch, launchGroup, savedDockEdge, savedDockStyle, setDockStyle, showApp, type DockEdge } from "./launch";
+import type { Tab } from "./ProjectDetail";
 import { taskCount, taskLabel, taskTone } from "./status";
-import { IconButton, ProjectIcon, initials } from "./ui";
+import { ProjectIcon, initials } from "./ui";
 import { reducedMotion } from "./motion";
 import { useUpdate } from "./update";
-import { CATEGORY_LABEL, newTask, type Category, type GitInfo, type Group, type Store, type WindowLayout } from "./types";
+import { CATEGORY_LABEL, getAutomation, newTask, type ActionKind, type Category, type Group, type Store, type WindowLayout } from "./types";
 
 /**
  * closed: la ventana angosta (solo la pestaña, o solo la barra fija). open: ancha, con lugar para los nombres y el
@@ -28,6 +49,8 @@ const EXCLUDED_KEY = "codehub.dock.excluded";
 const HOVER_INTENT = 110;
 const LEAVE_GRACE = 380;
 const EXIT_MS = 190;
+/** Moverse más que esto con el botón apretado sobre un ícono empieza a arrastrarlo (y ya no es un clic). */
+const DRAG_SLOP = 5;
 
 function readExcluded(): Record<string, string[]> {
   try {
@@ -37,116 +60,127 @@ function readExcluded(): Record<string, string[]> {
   }
 }
 
-/** Si la sección «Otros» está plegada; se recuerda. */
-const REST_KEY = "codehub.dock.restClosed";
+/** Un ícono que se está arrastrando para cambiarlo de lugar. Las posiciones son sobre el eje de la barra. */
+interface Drag {
+  id: string;
+  from: number;
+  to: number;
+  /** Dónde se apretó el botón. */
+  start: number;
+  delta: number;
+  /** El centro de cada lugar de la lista, medido al empezar. */
+  slots: number[];
+  moved: boolean;
+}
 
-type Section = "live" | "tasks" | "rest";
-type RailItem = { sep: Section; count: number } | Group;
+function moveItem<T>(list: T[], from: number, to: number): T[] {
+  const next = [...list];
+  const [item] = next.splice(from, 1);
+  next.splice(to, 0, item);
+  return next;
+}
 
-const SECTION_LABEL: Record<Section, string> = { live: "Ahora", tasks: "Tareas", rest: "Otros" };
-const SECTION_HINT: Record<Section, string> = {
-  live: "Abiertos ahora · Ctrl+Alt+1…9 para traerlos al frente",
-  tasks: "Con tareas pendientes o en curso",
-  rest: "Sin tareas abiertas",
-};
-const CATEGORY_ORDER = (g: Group) => (g.category === "work" ? 0 : g.category === "personal" ? 1 : 2);
-
-/**
- * Tres secciones: los grupos abiertos ahora, los que tienen tareas abiertas (primero los que tienen algo en curso) y
- * el resto (trabajo, personal, sin categoría). Los abiertos van en el orden de siempre, que es el de los atajos.
- */
-function railSections(groups: Group[], running: string[]): Record<Section, Group[]> {
-  const idle = groups.filter((g) => !running.includes(g.id));
-  const open = (g: Group) => taskCount(g.folders);
-  return {
-    live: groups.filter((g) => running.includes(g.id)),
-    tasks: idle
-      .filter((g) => open(g).todo + open(g).doing > 0)
-      .sort((a, b) => Number(open(b).doing > 0) - Number(open(a).doing > 0)),
-    rest: idle.filter((g) => open(g).todo + open(g).doing === 0).sort((a, b) => CATEGORY_ORDER(a) - CATEGORY_ORDER(b)),
+/** Los grupos en el orden de `ids`; los que no estén (por ejemplo, recién agregados en la app) quedan al final. */
+function orderBy(groups: Group[], ids: string[]): Group[] {
+  const rank = (g: Group, i: number) => {
+    const at = ids.indexOf(g.id);
+    return at >= 0 ? at : ids.length + i;
   };
+  return groups.map((g, i) => [rank(g, i), g] as const).sort((a, b) => a[0] - b[0]).map(([, g]) => g);
 }
 
 /**
- * Es una lista plana a propósito: así un grupo que cambia de sección se mueve dentro del mismo contenedor (sin volver
- * a montarse) y se puede animar el cambio de lugar.
+ * Anima los cambios de lugar de los elementos con `data-flip` (FLIP): parten de donde estaban y se deslizan. Solo
+ * mide cuando cambian `deps` (el orden), no en cada render: leer posiciones obliga al navegador a recalcular el layout.
  */
-function railItems(sections: Record<Section, Group[]>, restClosed: boolean): RailItem[] {
-  return (Object.keys(sections) as Section[])
-    .filter((s) => sections[s].length > 0)
-    .flatMap((s) => [{ sep: s, count: sections[s].length }, ...(s === "rest" && restClosed ? [] : sections[s])]);
-}
-
-function readRestClosed(): boolean {
-  try {
-    return localStorage.getItem(REST_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-/** Anima los cambios de lugar de los elementos con `data-flip` (FLIP): parten de donde estaban y se deslizan. */
-function useFlip(container: React.RefObject<HTMLElement>) {
-  const tops = useRef(new Map<string, number>());
+function useFlip(container: React.RefObject<HTMLElement>, row: boolean, skip: React.MutableRefObject<boolean>, deps: unknown[]) {
+  const spots = useRef(new Map<string, number>());
   useLayoutEffect(() => {
     const el = container.current;
     // Sin la barra (plegada) no hay de dónde partir: al volver a desplegarse arranca de cero.
-    if (!el) return void tops.current.clear();
+    if (!el) return void spots.current.clear();
+    // Al soltar un arrastre los íconos ya se ven en su lugar nuevo: solo se toma nota.
+    const animate = !skip.current && !reducedMotion();
+    skip.current = false;
     const next = new Map<string, number>();
     el.querySelectorAll<HTMLElement>("[data-flip]").forEach((item) => {
       const id = item.dataset.flip!;
-      // offsetTop no incluye transformaciones: la animación de entrada de la barra no cuenta como movimiento.
-      const top = item.offsetTop;
-      const before = tops.current.get(id);
-      next.set(id, top);
-      if (before !== undefined && before !== top && !reducedMotion()) {
-        item.animate([{ transform: `translateY(${before - top}px)` }, { transform: "none" }], {
-          duration: 460,
-          easing: "cubic-bezier(.2, .8, .2, 1)",
-        });
+      // offsetTop/offsetLeft no incluyen transformaciones: la entrada de la barra no cuenta como movimiento.
+      const at = row ? item.offsetLeft : item.offsetTop;
+      const before = spots.current.get(id);
+      next.set(id, at);
+      if (animate && before !== undefined && before !== at) {
+        const from = row ? `translateX(${before - at}px)` : `translateY(${before - at}px)`;
+        item.animate([{ transform: from }, { transform: "none" }], { duration: 320, easing: "cubic-bezier(.2, .8, .2, 1)" });
       }
     });
-    tops.current = next;
-  });
+    spots.current = next;
+  }, deps);
+}
+
+/** Lo mínimo para mostrar el nombre de algo de la barra. */
+interface Tip {
+  text: string;
+  x: number;
+  y: number;
 }
 
 export default function Dock() {
   const [bar, setBar] = useState(() => savedDockStyle() === "bar");
+  const [edge, setEdge] = useState<DockEdge>(savedDockEdge);
+  const row = edge === "top" || edge === "bottom";
   const [phase, setPhase] = useState<Phase>("closed");
   const [store, setStore] = useState<Store>({ groups: [] });
-  const [infos, setInfos] = useState<Record<string, GitInfo>>({});
   const [icons, setIcons] = useState<Record<string, string | null>>({});
-  const [active, setActive] = useState<{ id: string; top: number } | null>(null);
+  /** El grupo cuyo panel está abierto. */
+  const [active, setActive] = useState<string | null>(null);
   const [excluded, setExcluded] = useState<Record<string, string[]>>(readExcluded);
-  const [restClosed, setRestClosed] = useState(readRestClosed);
   /** Carpetas elegidas con el «+», esperando a que se elija dónde agregarlas. */
-  const [adding, setAdding] = useState<{ paths: string[]; top: number } | null>(null);
+  const [adding, setAdding] = useState<string[] | null>(null);
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const [tip, setTip] = useState<Tip | null>(null);
   /** Mientras está abierto el selector de carpetas (otra ventana), el dock no se pliega. */
   const picking = useRef(false);
   const addingRef = useRef(adding);
   addingRef.current = adding;
+  const dragRef = useRef<Drag | null>(null);
+  /** Al soltar un arrastre, el navegador igual dispara el clic: se ignora. */
+  const swallowClick = useRef(false);
   const sessions = useClaudeSessions();
   const running = useActiveGroups(store.groups);
   const frontId = useFrontGroup();
   const update = useUpdate();
   const zone = useRef<HTMLDivElement>(null);
   const railList = useRef<HTMLDivElement>(null);
-  useFlip(railList);
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
 
-  const load = useCallback(async () => {
-    const s = await loadStore();
-    setStore(s);
-    const paths = s.groups.flatMap((g) => g.folders.map((f) => f.path));
-    Promise.all(paths.map(async (p) => [p, await gitInfo(p)] as const)).then((e) => setInfos(Object.fromEntries(e)));
-  }, []);
+  // Mientras se arrastra, el DOM no se reordena: si React moviera el ícono arrastrado, el navegador le quitaría la
+  // captura del puntero y el arrastre se cortaría. Los demás se corren con transform para dejarle lugar.
+  const groups = store.groups;
+  const skipFlip = useRef(false);
+  /** Mientras se acomoda lo soltado, sin transiciones (si no, los íconos volverían a deslizarse desde el corrimiento). */
+  const [dropping, setDropping] = useState(false);
+  useFlip(railList, row, skipFlip, [groups.map((g) => g.id).join(), row, phase === "closed"]);
+
+  /** Cuánto se corre cada ícono mientras se arrastra otro. */
+  const shiftOf = (index: number, id: string): number => {
+    if (!drag?.moved) return 0;
+    const { from, to, slots } = drag;
+    if (id === drag.id) return drag.delta;
+    if (from < to && index > from && index <= to) return slots[index - 1] - slots[index];
+    if (to < from && index >= to && index < from) return slots[index + 1] - slots[index];
+    return 0;
+  };
+
+  const load = useCallback(async () => setStore(await loadStore()), []);
 
   useEffect(() => {
     load();
   }, [load]);
 
-  // La app guardó algo (tareas, grupos): la barra se pone al día al momento.
+  // Alguien guardó algo (la app, o el archivo cambió desde afuera): la barra se pone al día. No hace falta volver a
+  // leer al desplegarse.
   useEffect(() => {
     const un = listen<string>(STORE_CHANGED, (e) => e.payload !== "dock" && load());
     return () => {
@@ -154,19 +188,27 @@ export default function Dock() {
     };
   }, [load]);
 
-  // Al cambiar de estilo (desde acá o desde la app), Rust ya acomodó la ventana: se arranca de cero.
+  // Al cambiar de estilo o de borde, Rust ya acomodó la ventana: se arranca de cero.
   useEffect(() => {
-    const un = listen<boolean>("codehub-dock-style", (e) => {
+    const un = listen<{ bar: boolean; edge: DockEdge }>("codehub-dock-style", (e) => {
+      // Si lo activó alguien que no sabía lo elegido (el ícono de la bandeja recién iniciada), se corrige.
+      const want = { bar: savedDockStyle() === "bar", edge: savedDockEdge() };
+      if (want.bar !== e.payload.bar || want.edge !== e.payload.edge) {
+        invoke("set_mode", { mode: "work", ...want, hideApp: false }).catch(() => {});
+        return;
+      }
       cancel();
-      setBar(e.payload);
+      setBar(e.payload.bar);
+      setEdge(e.payload.edge);
       setActive(null);
+      setAdding(null);
+      setTip(null);
       to("closed");
-      load();
     });
     return () => {
       un.then((off) => off());
     };
-  }, [load]);
+  }, []);
 
   // Favicons, una sola vez por proyecto.
   useEffect(() => {
@@ -200,13 +242,13 @@ export default function Dock() {
     phaseRef.current = "open";
     await invoke("dock_layout", { open: true });
     to("open");
-    load();
   };
 
   const collapse = () => {
     clear(leaving);
-    if (phaseRef.current !== "open" || picking.current) return;
+    if (phaseRef.current !== "open" || picking.current || dragRef.current) return;
     to("closing");
+    setTip(null);
     // En la barra fija sin panel no hay nada que animar.
     const exit = bar && !active && !adding ? 0 : EXIT_MS;
     exiting.current = window.setTimeout(async () => {
@@ -230,36 +272,36 @@ export default function Dock() {
   /** Pliega después de un momento, salvo que vuelva antes. Llamarla de nuevo no posterga el plazo. */
   const leaveSoon = () => {
     // Con el panel de agregar abierto no se pliega solo (se está escribiendo); sí al hacer clic afuera.
-    if (leaving.current !== undefined || phaseRef.current !== "open" || picking.current || addingRef.current) return;
+    if (leaving.current !== undefined || phaseRef.current !== "open" || picking.current || addingRef.current || dragRef.current) return;
     leaving.current = window.setTimeout(collapse, LEAVE_GRACE);
   };
+
+  const hoverRef = useRef({ enter, leaveSoon });
+  hoverRef.current = { enter, leaveSoon };
 
   // Afuera de la barra y el panel (lo transparente de la ventana) o afuera de la ventana: se pliega.
   useEffect(() => {
     if (phase === "closed") return;
-    const onOver = (e: MouseEvent) => (zone.current?.contains(e.target as Node) ? enter() : leaveSoon());
-    const onLeave = () => leaveSoon();
+    const onOver = (e: MouseEvent) => (zone.current?.contains(e.target as Node) ? hoverRef.current.enter() : hoverRef.current.leaveSoon());
+    const onLeave = () => hoverRef.current.leaveSoon();
     document.addEventListener("mouseover", onOver);
     document.documentElement.addEventListener("mouseleave", onLeave);
     return () => {
       document.removeEventListener("mouseover", onOver);
       document.documentElement.removeEventListener("mouseleave", onLeave);
     };
-  });
+  }, [phase]);
 
   // Por las dudas: si el cursor se fue sin que la página se entere (un salto, otra ventana encima), se mira dónde
-  // está de verdad.
-  const hoverRef = useRef({ enter, leaveSoon });
-  hoverRef.current = { enter, leaveSoon };
+  // está de verdad. Una sola consulta a Rust por vuelta.
   useEffect(() => {
     if (phase !== "open") return;
-    const win = getCurrentWindow();
     const id = window.setInterval(async () => {
       const el = zone.current;
-      if (!el) return;
-      const [cursor, origin, scale] = await Promise.all([cursorPosition(), win.outerPosition(), win.scaleFactor()]);
-      const x = (cursor.x - origin.x) / scale;
-      const y = (cursor.y - origin.y) / scale;
+      if (!el || dragRef.current) return;
+      const at = await invoke<[number, number] | null>("dock_cursor").catch(() => null);
+      if (!at) return;
+      const [x, y] = at;
       // La barra y los paneles al lado (que quedan fuera del recuadro de la barra).
       const boxes = [el, ...el.querySelectorAll<HTMLElement>(".dock-panel")].map((b) => b.getBoundingClientRect());
       const inside = boxes.some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
@@ -279,54 +321,63 @@ export default function Dock() {
     };
   }, []);
 
-  /** Abre la app completa (el dock se queda); con `configure`, en la configuración de ese grupo. */
-  const toApp = async (configure?: string) => {
+  // Escape cierra el panel (y si no hay, pliega).
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (activeRef.current || addingRef.current) {
+        setActive(null);
+        setAdding(null);
+      } else collapseRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  /** Cierra el dock y abre la app completa; con `then`, le pide algo (mostrar un grupo, un proyecto). */
+  const toApp = async (then?: () => Promise<void>) => {
     cancel();
     setActive(null);
     to("closed");
     await invoke("dock_layout", { open: false });
-    if (configure) await emitTo("main", "codehub-configure", configure);
+    if (then) await then();
     await showApp();
   };
 
+  /** Abre la app completa en una pestaña de un proyecto (y en una tarea, si se eligió una). */
+  const openInApp = (groupId: string, folderId: string, tab: Tab, taskId?: string) =>
+    toApp(() => emitTo("main", "codehub-open-tasks", { groupId, folderId, taskId, tab }));
+
   /** El «+»: elegir carpetas y, en un panel al lado, dónde agregarlas, sin salir del dock. */
-  const addProject = async (button: HTMLElement) => {
-    const top = button.getBoundingClientRect().top - zone.current!.getBoundingClientRect().top - 12;
+  const addProject = async () => {
     if (phaseRef.current === "closed") await expand();
     enter();
     setActive(null);
+    setTip(null);
     picking.current = true;
     const paths = await pickFolders().finally(() => (picking.current = false));
-    if (paths.length > 0) setAdding({ paths, top });
+    if (paths.length > 0) setAdding(paths);
   };
 
   /** Guarda sobre lo último en disco (la app pudo haber cambiado algo) y le avisa a la app para que recargue. */
   const confirmAdd = async (target: Target, paths: string[], category?: Category) => {
     const { store: next } = addFolders(await loadStore(), target, paths, category);
+    setStore(next);
     await saveStore(next);
     setAdding(null);
-    load();
   };
 
-  /** Abre la app completa en las tareas de un proyecto (y en una tarea, si se eligió una). */
-  const openTasks = async (groupId: string, folderId: string, taskId?: string) => {
-    cancel();
-    setActive(null);
-    to("closed");
-    await invoke("dock_layout", { open: false });
-    await emitTo("main", "codehub-open-tasks", { groupId, folderId, taskId });
-    await showApp();
-  };
-
-  const toggleGroup = async (g: Group, tile: HTMLElement) => {
-    if (active?.id === g.id) return setActive(null);
+  const openPanel = async (g: Group) => {
     setAdding(null);
-    // El panel arranca alineado con el ícono; después se acomoda para no salirse de la pantalla.
-    const top = tile.getBoundingClientRect().top - zone.current!.getBoundingClientRect().top - 12;
+    setTip(null);
     if (phaseRef.current === "closed") await expand();
     enter();
-    setActive({ id: g.id, top });
+    setActive(g.id);
   };
+
+  const toggleGroup = (g: Group) => (active === g.id ? setActive(null) : openPanel(g));
 
   /** Trae al frente las ventanas del grupo y se pliega para no taparlas. */
   const front = async (g: Group) => {
@@ -335,7 +386,102 @@ export default function Dock() {
     collapse();
   };
 
-  const sections = railSections(store.groups, running);
+  /** Guarda el orden nuevo sobre lo último en disco; la app lo toma del mismo archivo. */
+  const saveOrder = async (ids: string[]) => {
+    const latest = await loadStore();
+    await saveStore({ ...latest, groups: orderBy(latest.groups, ids) });
+  };
+
+  // Arrastrar un ícono por la barra lo cambia de lugar.
+  const along = (e: { clientX: number; clientY: number }) => (row ? e.clientX : e.clientY);
+  const onTileDown = (e: React.PointerEvent<HTMLButtonElement>, index: number, id: string) => {
+    if (e.button !== 0 || !railList.current) return;
+    const slots = [...railList.current.querySelectorAll<HTMLElement>("[data-tile]")].map((t) => {
+      const r = t.getBoundingClientRect();
+      return row ? r.left + r.width / 2 : r.top + r.height / 2;
+    });
+    dragRef.current = { id, from: index, to: index, start: along(e), delta: 0, slots, moved: false };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const onTileMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const d = dragRef.current;
+    if (!d) return;
+    const delta = along(e) - d.start;
+    if (!d.moved && Math.abs(delta) < DRAG_SLOP) return;
+    // El lugar más cercano a donde está ahora el centro del ícono.
+    const at = d.slots[d.from] + delta;
+    const to = d.slots.reduce((best, s, i) => (Math.abs(s - at) < Math.abs(d.slots[best] - at) ? i : best), 0);
+    if (!d.moved) {
+      setActive(null);
+      setTip(null);
+    }
+    const next = { ...d, delta, to, moved: true };
+    dragRef.current = next;
+    setDrag(next);
+  };
+  const onTileUp = () => {
+    const d = dragRef.current;
+    dragRef.current = null;
+    if (!d?.moved) {
+      setDrag(null);
+      return;
+    }
+    // El clic llega justo después del pointerup; si no llega, no tiene que tragarse el próximo.
+    swallowClick.current = true;
+    window.setTimeout(() => (swallowClick.current = false), 0);
+    const ids = moveItem(store.groups, d.from, d.to).map((g) => g.id);
+    // En un solo paso: el orden nuevo en el DOM, sin corrimientos ni transiciones (ya se ven en su lugar).
+    skipFlip.current = true;
+    flushSync(() => {
+      setDrag(null);
+      setDropping(true);
+      if (d.to !== d.from) setStore((s) => ({ ...s, groups: orderBy(s.groups, ids) }));
+    });
+    // Lo soltado se desliza desde donde quedó el puntero hasta su lugar.
+    const item = railList.current?.querySelector<HTMLElement>(`[data-flip="${d.id}"]`);
+    const rest = d.delta - (d.slots[d.to] - d.slots[d.from]);
+    if (item && rest !== 0 && !reducedMotion()) {
+      item.animate([{ transform: row ? `translateX(${rest}px)` : `translateY(${rest}px)` }, { transform: "none" }], {
+        duration: 200,
+        easing: "cubic-bezier(.2, .8, .2, 1)",
+      });
+    }
+    requestAnimationFrame(() => setDropping(false));
+    if (d.to !== d.from) saveOrder(ids).catch((e) => console.warn(`No se pudo guardar el orden: ${e}`));
+  };
+
+  const onTileClick = (e: React.MouseEvent, g: Group) => {
+    if (swallowClick.current) {
+      swallowClick.current = false;
+      return;
+    }
+    // Doble clic en uno abierto: directo al frente.
+    if (e.detail === 2) {
+      if (running.includes(g.id)) front(g);
+      return;
+    }
+    toggleGroup(g);
+  };
+
+  /** El nombre de algo de la barra, del lado de adentro de la pantalla. */
+  const showTip = (text: string, el: HTMLElement) => {
+    const z = zone.current?.getBoundingClientRect();
+    if (!z || dragRef.current) return;
+    const r = el.getBoundingClientRect();
+    const gap = 12;
+    const midX = r.left + r.width / 2 - z.left;
+    const midY = r.top + r.height / 2 - z.top;
+    const at =
+      edge === "left" ? { x: r.right - z.left + gap, y: midY }
+      : edge === "right" ? { x: r.left - z.left - gap, y: midY }
+      : edge === "top" ? { x: midX, y: r.bottom - z.top + gap }
+      : { x: midX, y: r.top - z.top - gap };
+    setTip({ text, ...at });
+  };
+  const tipFor = (text: string) => ({
+    onPointerEnter: (e: React.PointerEvent<HTMLElement>) => showTip(text, e.currentTarget),
+    onPointerLeave: () => setTip(null),
+  });
 
   // El grupo que estuvo al frente antes del actual, para ir y volver entre dos proyectos con Ctrl+Alt+0.
   const frontNow = useRef<string | null>(null);
@@ -346,14 +492,29 @@ export default function Dock() {
     frontNow.current = frontId;
   }, [frontId]);
 
-  // Atajos globales (los registra Rust): Ctrl+Alt+N trae al frente el grupo N de «Ahora»; Ctrl+Alt+0, el anterior.
+  /** Abre el grupo con los proyectos marcados, sin pasar por el panel. */
+  const openDirect = async (g: Group) => {
+    const ex = excluded[g.id] ?? [];
+    const ids = g.folders.filter((f) => !ex.includes(f.id)).map((f) => f.id);
+    if (ids.length === 0) return;
+    const warning = await launchGroup(g, store.layout, ids.length === g.folders.length ? undefined : ids);
+    if (warning) console.warn(`Ctrl+Alt: ${warning}`);
+  };
+
+  // Atajos globales (los registra Rust): Ctrl+Alt+N es el grupo N de la barra (si está abierto, lo trae al frente; si
+  // no, lo abre). Ctrl+Alt+0, el que estuvo al frente antes.
   const hotkey = useRef<(n: number) => void>(() => {});
   hotkey.current = (n) => {
-    const g =
-      n === 0
-        ? sections.live.find((x) => x.id === frontBefore.current) ?? sections.live.find((x) => x.id !== frontNow.current)
-        : sections.live[n - 1];
-    if (g) front(g);
+    const live = store.groups.filter((g) => running.includes(g.id));
+    if (n === 0) {
+      const g = live.find((x) => x.id === frontBefore.current) ?? live.find((x) => x.id !== frontNow.current);
+      if (g) front(g);
+      return;
+    }
+    const g = store.groups[n - 1];
+    if (!g) return;
+    if (running.includes(g.id)) front(g);
+    else openDirect(g);
   };
   useEffect(() => {
     const un = listen<number>("codehub-hotkey", (e) => hotkey.current(e.payload));
@@ -361,16 +522,6 @@ export default function Dock() {
       un.then((off) => off());
     };
   }, []);
-
-  const toggleRest = () =>
-    setRestClosed((closed) => {
-      try {
-        localStorage.setItem(REST_KEY, closed ? "0" : "1");
-      } catch {
-        // Sin almacenamiento local, dura mientras el dock esté abierto.
-      }
-      return !closed;
-    });
 
   /** Agrega una tarea pendiente desde el panel, sobre lo último en disco. */
   const addTask = async (folderId: string, title: string) => {
@@ -401,22 +552,21 @@ export default function Dock() {
   const latest = useRef({ store, sessions });
   latest.current = { store, sessions };
   useEffect(() => {
-    const id = active?.id;
+    const id = active;
     if (!id) return;
     return () => {
       const g = latest.current.store.groups.find((x) => x.id === id);
       if (g) ackClaude(sessionsOf(g, latest.current.sessions));
     };
-  }, [active?.id]);
+  }, [active]);
 
-  const group = active ? store.groups.find((g) => g.id === active.id) : undefined;
+  const group = active ? store.groups.find((g) => g.id === active) : undefined;
   const mine = sessions.filter((s) => store.groups.some((g) => g.folders.some((f) => inFolder(s, f))));
   // La pestaña plegada avisa si algo necesita atención (que Claude esté trabajando no hace falta avisarlo).
   const attention = topState(mine.filter((s) => s.state !== "working"));
-  let i = 0;
 
   return (
-    <div className={bar ? "dock-root bar" : "dock-root"} data-phase={phase}>
+    <div className={bar ? "dock-root bar" : "dock-root"} data-phase={phase} data-edge={edge} data-dragging={drag?.moved || undefined} data-dropping={dropping || undefined}>
       {!bar && phase === "closed" ? (
         <button
           className="dock-handle"
@@ -439,65 +589,59 @@ export default function Dock() {
                 <path d="m8 7-5 5 5 5M16 7l5 5-5 5" />
               </svg>
             </span>
-            <div className="rail-groups" ref={railList}>
-              {railItems(sections, restClosed).map((item) => {
-                if ("sep" in item) {
-                  const rest = item.sep === "rest";
-                  return (
-                    <button
-                      key={`sep-${item.sep}`}
-                      data-flip={`sep-${item.sep}`}
-                      className={`rail-label ${item.sep}`}
-                      data-name={rest ? `${SECTION_HINT.rest} · clic para ${restClosed ? "mostrar" : "ocultar"}` : SECTION_HINT[item.sep]}
-                      aria-label={`${SECTION_LABEL[item.sep]}: ${item.count}`}
-                      aria-expanded={rest ? !restClosed : undefined}
-                      tabIndex={rest ? 0 : -1}
-                      onClick={rest ? toggleRest : undefined}
-                    >
-                      {SECTION_LABEL[item.sep]}
-                      {rest && <span className="rail-label-count">{restClosed ? `+${item.count}` : item.count}</span>}
-                    </button>
-                  );
-                }
-                const g = item;
-                const slot = sections.live.indexOf(g);
+            <div className="rail-groups" ref={railList} role="list">
+              {groups.map((g, index) => {
                 const icon = g.folders.map((f) => icons[f.path]).find(Boolean);
                 const tasks = taskCount(g.folders);
                 const tone = taskTone(tasks);
                 const claude = topState(sessionsOf(g, sessions));
-                const on = active?.id === g.id;
+                const on = active === g.id;
                 const live = running.includes(g.id);
                 const atFront = live && frontId === g.id;
-                const key = slot >= 0 && slot < 9 && `Ctrl+Alt+${slot + 1}`;
-                const name = [g.name, atFront && "al frente", taskLabel(tasks), claude && CLAUDE_LABEL[claude], key].filter(Boolean).join(" · ");
+                const slot = store.groups.indexOf(g) + 1;
+                const key = slot <= 9 && `Ctrl+Alt+${slot}`;
+                const state = atFront ? "al frente" : live ? "abierto" : null;
+                const name = [g.name, state, taskLabel(tasks), claude && CLAUDE_LABEL[claude], key].filter(Boolean).join(" · ");
+                const dragging = drag?.moved && drag.id === g.id;
+                const shift = shiftOf(index, g.id);
                 return (
-                  <div key={g.id} data-flip={g.id} className={live ? "rail-item" : "rail-item idle"}>
+                  <div
+                    key={g.id}
+                    role="listitem"
+                    data-flip={g.id}
+                    className={["rail-item", live && "live", atFront && "front", on && "on", dragging && "dragging"].filter(Boolean).join(" ")}
+                    style={shift ? { transform: row ? `translateX(${shift}px)` : `translateY(${shift}px)` } : undefined}
+                  >
                     <button
-                      className={["rail-tile", on && "active", live && "running", atFront && "front", tone && "has-tasks"].filter(Boolean).join(" ")}
-                      style={{ "--i": i++ } as CSSProperties}
-                      data-name={name}
-                      aria-label={name}
+                      data-tile={g.id}
+                      className={["rail-tile", on && "active", tone && "has-tasks"].filter(Boolean).join(" ")}
+                      style={{ "--i": index } as CSSProperties}
+                      aria-label={`${name}. Arrastrá para cambiarlo de lugar.`}
                       aria-pressed={on}
-                      onClick={(e) => toggleGroup(g, e.currentTarget)}
+                      onPointerEnter={(e) => !on && showTip(name, e.currentTarget)}
+                      onPointerLeave={() => setTip(null)}
+                      onPointerDown={(e) => onTileDown(e, index, g.id)}
+                      onPointerMove={onTileMove}
+                      onPointerUp={onTileUp}
+                      onPointerCancel={onTileUp}
+                      onLostPointerCapture={onTileUp}
+                      onClick={(e) => onTileClick(e, g)}
                     >
                       {claude && <ClaudeGlow state={claude} />}
-                      <span className="rail-face">{icon ? <img src={icon} alt="" /> : initials(g.name)}</span>
+                      <span className="rail-face">{icon ? <img src={icon} alt="" draggable={false} /> : initials(g.name)}</span>
                       {tone && <TaskFoot open={tasks.todo + tasks.doing} tone={tone} />}
+                      {slot <= 9 && <span className="rail-key" aria-hidden="true">{slot}</span>}
                     </button>
-                    {live && (
-                      <button className="rail-front" data-name="Traer al frente" aria-label={`Traer al frente las ventanas de ${g.name}`} onClick={() => front(g)}>
-                        <IconFront size={11} strokeWidth={2.25} />
-                      </button>
-                    )}
                   </div>
                 );
               })}
               {store.groups.length === 0 && <span className="rail-empty">Sin grupos</span>}
               <button
+                data-anchor="add"
                 className={adding ? "rail-btn rail-add active" : "rail-btn rail-add"}
-                data-name="Agregar proyecto"
                 aria-label="Agregar proyecto"
-                onClick={(e) => addProject(e.currentTarget)}
+                {...tipFor("Agregar proyecto")}
+                onClick={addProject}
               >
                 <IconPlus size={18} />
               </button>
@@ -506,8 +650,8 @@ export default function Dock() {
             {update.info && (
               <button
                 className="rail-btn rail-update"
-                data-name={update.error ?? (update.installing ? "Actualizando…" : `Actualizar a la versión ${update.info.version}`)}
                 aria-label={`Actualizar a la versión ${update.info.version}`}
+                {...tipFor(update.error ?? (update.installing ? "Actualizando…" : `Actualizar a la versión ${update.info.version}`))}
                 disabled={update.installing}
                 onClick={update.install}
               >
@@ -516,34 +660,33 @@ export default function Dock() {
             )}
             <button
               className={bar ? "rail-btn pinned" : "rail-btn"}
-              data-name={bar ? "Ocultar automáticamente" : "Fijar como barra"}
               aria-label={bar ? "Ocultar automáticamente" : "Fijar como barra"}
               aria-pressed={bar}
+              {...tipFor(bar ? "Ocultar automáticamente" : "Fijar como barra")}
               onClick={() => setDockStyle(bar ? "auto" : "bar")}
             >
               <IconPin size={16} />
             </button>
-            <button className="rail-btn" data-name="Abrir CodeHub" aria-label="Abrir la app completa" onClick={() => toApp()}>
+            <button className="rail-btn" aria-label="Abrir la app completa" {...tipFor("Abrir CodeHub")} onClick={() => toApp()}>
               <IconMaximize size={16} />
             </button>
           </nav>
 
-          {adding && (
-            <AddPanel
-              paths={adding.paths}
-              top={adding.top}
-              store={store}
-              icons={icons}
-              onConfirm={confirmAdd}
-              onCancel={() => setAdding(null)}
-            />
+          {tip && !drag?.moved && phase === "open" && (
+            <span key={tip.text} className="rail-tip" style={{ left: tip.x, top: tip.y }} aria-hidden="true">
+              {tip.text}
+            </span>
           )}
-          {group && active && (
+
+          {adding && (
+            <AddPanel row={row} paths={adding} store={store} icons={icons} onConfirm={confirmAdd} onCancel={() => setAdding(null)} />
+          )}
+          {group && (
             <GroupPanel
               key={group.id}
               group={group}
-              top={active.top}
-              infos={infos}
+              row={row}
+              slot={store.groups.indexOf(group) + 1}
               icons={icons}
               sessions={sessionsOf(group, sessions)}
               general={store.layout}
@@ -551,8 +694,8 @@ export default function Dock() {
               onFront={() => front(group)}
               excluded={excluded[group.id] ?? []}
               onExcluded={(ids) => setGroupExcluded(group.id, ids)}
-              onConfigure={() => toApp(group.id)}
-              onTask={(folderId, taskId) => openTasks(group.id, folderId, taskId)}
+              onConfigure={() => toApp(() => emitTo("main", "codehub-configure", group.id))}
+              onOpenApp={(folderId, tab, taskId) => openInApp(group.id, folderId, tab, taskId)}
               onAddTask={addTask}
               onClose={async () => {
                 setActive(null);
@@ -579,31 +722,42 @@ function ClaudeGlow({ state }: { state: ClaudeState }) {
 /** Pie del ícono con las tareas abiertas: azul si hay algo en curso, ámbar si solo hay pendientes. */
 function TaskFoot({ open, tone }: { open: number; tone: "doing" | "todo" }) {
   return (
-    <span className={open > 9 ? `rail-tasks tasks-${tone} long` : `rail-tasks tasks-${tone}`} aria-hidden="true">
+    <span className={`rail-tasks tasks-${tone}`} aria-hidden="true">
       {open} {open === 1 ? "tarea" : "tareas"}
     </span>
   );
 }
 
-/** Alineado con el ícono que lo abrió, pero siempre dentro de la pantalla. */
-function usePanelY(panel: React.RefObject<HTMLElement>, top: number, setY: (y: number) => void, deps: unknown[]) {
+/**
+ * Ubica un panel junto al ícono `anchor` de la barra (al lado si la barra es una columna; debajo o encima si es una
+ * fila), sin salirse de la pantalla. Se mide antes de pintar, así no salta.
+ */
+function usePanelPos(panel: React.RefObject<HTMLElement>, anchor: string, row: boolean, deps: unknown[]): CSSProperties {
+  const [pos, setPos] = useState<number | null>(null);
   useLayoutEffect(() => {
     const el = panel.current;
-    const parent = el?.offsetParent;
+    const parent = el?.offsetParent as HTMLElement | null;
     if (!el || !parent) return;
-    const zoneTop = parent.getBoundingClientRect().top;
-    const min = 8 - zoneTop;
-    const max = window.innerHeight - 8 - el.offsetHeight - zoneTop;
-    setY(Math.max(min, Math.min(top, max)));
-    // Las dependencias son las que cambian el alto del panel.
-  }, [top, ...deps]);
+    const z = parent.getBoundingClientRect();
+    const a = parent.querySelector<HTMLElement>(anchor)?.getBoundingClientRect();
+    if (row) {
+      const want = a ? a.left + a.width / 2 - el.offsetWidth / 2 - z.left : 0;
+      setPos(Math.max(8 - z.left, Math.min(want, window.innerWidth - 8 - el.offsetWidth - z.left)));
+    } else {
+      const want = a ? a.top - 12 - z.top : 0;
+      setPos(Math.max(8 - z.top, Math.min(want, window.innerHeight - 8 - el.offsetHeight - z.top)));
+    }
+    // Las dependencias son las que cambian el tamaño del panel.
+  }, [anchor, row, ...deps]);
+  if (pos === null) return { visibility: "hidden" };
+  return row ? { left: pos } : { top: pos };
 }
 
 const CATEGORIES: Category[] = ["work", "personal"];
 
 interface AddProps {
+  row: boolean;
   paths: string[];
-  top: number;
   store: Store;
   icons: Record<string, string | null>;
   onConfirm: (target: Target, paths: string[], category?: Category) => Promise<void>;
@@ -611,9 +765,8 @@ interface AddProps {
 }
 
 /** Dónde van las carpetas del «+»: un grupo nuevo (con su categoría), uno por carpeta o uno existente. */
-function AddPanel({ paths, top, store, icons, onConfirm, onCancel }: AddProps) {
+function AddPanel({ row, paths, store, icons, onConfirm, onCancel }: AddProps) {
   const panel = useRef<HTMLFormElement>(null);
-  const [y, setY] = useState(top);
   const fresh = freshPaths(store, paths);
   const multiple = fresh.length > 1;
   const [choice, setChoice] = useState("new");
@@ -621,7 +774,7 @@ function AddPanel({ paths, top, store, icons, onConfirm, onCancel }: AddProps) {
   const [category, setCategory] = useState<Category | undefined>(undefined);
   const [busy, setBusy] = useState(false);
 
-  usePanelY(panel, top, setY, [fresh.length, choice, store.groups.length]);
+  const style = usePanelPos(panel, '[data-anchor="add"]', row, [fresh.length, choice, store.groups.length]);
 
   const target: Target =
     choice === "new" ? { kind: "new", name: name.trim() } : choice === "each" ? { kind: "each" } : { kind: "existing", groupId: choice };
@@ -634,7 +787,7 @@ function AddPanel({ paths, top, store, icons, onConfirm, onCancel }: AddProps) {
     await onConfirm(target, fresh, target.kind === "existing" ? undefined : category);
   };
 
-  const option = (id: string, label: React.ReactNode, extra?: React.ReactNode) => (
+  const option = (id: string, label: ReactNode, extra?: ReactNode) => (
     <li key={id}>
       <label className={choice === id ? "dp-row on" : "dp-row"}>
         <input type="radio" name="dock-add" className="sr-only" checked={choice === id} onChange={() => setChoice(id)} />
@@ -646,7 +799,7 @@ function AddPanel({ paths, top, store, icons, onConfirm, onCancel }: AddProps) {
   );
 
   return (
-    <form ref={panel} className="dock-panel" style={{ top: y }} aria-label="Agregar proyectos" onSubmit={submit}>
+    <form ref={panel} className="dock-panel" style={style} aria-label="Agregar proyectos" onSubmit={submit}>
       <header className="dp-head">
         <span className="tile dp-tile dp-add-tile"><IconFolderPlus size={18} /></span>
         <div className="dp-title">
@@ -658,7 +811,7 @@ function AddPanel({ paths, top, store, icons, onConfirm, onCancel }: AddProps) {
       {fresh.length === 0 ? (
         <div className="dp-msg" role="alert">{paths.length === 1 ? "Esa carpeta ya está" : "Esas carpetas ya están"} en un grupo.</div>
       ) : (
-        <ul className="dp-list" aria-label="Dónde agregarlo">
+        <ul className="dp-list dp-add-list" aria-label="Dónde agregarlo">
           {option(
             "new",
             <span className="dp-text"><span className="dp-row-name">{multiple ? "Un grupo nuevo con todas" : "Grupo nuevo"}</span></span>,
@@ -710,7 +863,7 @@ function AddPanel({ paths, top, store, icons, onConfirm, onCancel }: AddProps) {
 }
 
 /** Cuántas tareas abiertas se listan en el panel; el resto se ve en la app. */
-const TASKS_SHOWN = 5;
+const TASKS_SHOWN = 3;
 
 interface TasksProps {
   group: Group;
@@ -720,12 +873,11 @@ interface TasksProps {
   onAdd: (folderId: string, title: string) => Promise<void>;
 }
 
-/** Tareas en curso y pendientes del grupo (cada una abre su tablero en la app) y un campo para anotar una nueva. */
+/** Las primeras tareas abiertas (en curso primero; cada una abre su tablero en la app) y un campo para anotar otra. */
 function OpenTasks({ group, target, onTask, onAdd }: TasksProps) {
   const [draft, setDraft] = useState("");
   const open = group.folders
     .flatMap((f) => (f.tasks ?? []).filter((t) => t.status !== "done").map((t) => ({ t, f })))
-    // En curso primero.
     .sort((a, b) => Number(b.t.status === "doing") - Number(a.t.status === "doing"));
   const many = group.folders.length > 1;
 
@@ -737,48 +889,82 @@ function OpenTasks({ group, target, onTask, onAdd }: TasksProps) {
     await onAdd(target.id, title);
   };
 
-  if (!target && open.length === 0) return null;
+  if (!target) return null;
   return (
-    <section className="dp-tasks" aria-label="Tareas abiertas">
+    <section className="dp-section" aria-label="Tareas abiertas">
       <div className="dp-list-head">
         <span>Tareas</span>
-        {open.length > 0 && (
+        {open.length > TASKS_SHOWN && (
           <button className="dp-all" onClick={() => onTask(open[0].f.id)}>
-            {open.length > TASKS_SHOWN ? `Ver las ${open.length}` : "Ver tablero"}
+            Ver las {open.length}
           </button>
         )}
       </div>
-      {target && (
-        <form className="dp-task-new" onSubmit={add}>
-          <IconPlus size={13} />
-          <input
-            type="text"
-            value={draft}
-            placeholder={many ? `Nueva tarea en ${target.name}…` : "Nueva tarea…"}
-            aria-label={`Nueva tarea en ${target.name}`}
-            onChange={(e) => setDraft(e.target.value)}
-          />
-        </form>
+      <form className="dp-task-new" onSubmit={add}>
+        <IconPlus size={13} />
+        <input
+          type="text"
+          value={draft}
+          placeholder={many ? `Nueva tarea en ${target.name}…` : "Nueva tarea…"}
+          aria-label={`Nueva tarea en ${target.name}`}
+          onChange={(e) => setDraft(e.target.value)}
+        />
+      </form>
+      {open.length > 0 && (
+        <ul className="dp-task-list">
+          {open.slice(0, TASKS_SHOWN).map(({ t, f }) => (
+            <li key={t.id}>
+              <button className="dp-task" onClick={() => onTask(f.id, t.id)} title={t.title}>
+                <span className={`dot task-dot-${t.status}`} aria-hidden="true" />
+                <span className="dp-task-title">{t.title}</span>
+                {many && <span className="dp-task-project">{f.name}</span>}
+              </button>
+            </li>
+          ))}
+        </ul>
       )}
-      <ul className="dp-task-list">
-        {open.slice(0, TASKS_SHOWN).map(({ t, f }, n) => (
-          <li key={t.id} style={{ "--i": n } as CSSProperties}>
-            <button className="dp-task" onClick={() => onTask(f.id, t.id)} title={t.title}>
-              <span className={`dot task-dot-${t.status}`} aria-hidden="true" />
-              <span className="dp-task-title">{t.title}</span>
-              {many && <span className="dp-task-project">{f.name}</span>}
-            </button>
-          </li>
-        ))}
-      </ul>
     </section>
   );
 }
 
+/** Lo que más importa de Claude Code en el grupo, en una línea: lo que necesita atención primero. */
+function ClaudeLine({ group, sessions }: { group: Group; sessions: ClaudeSession[] }) {
+  const top = topState(sessions);
+  if (!top) return null;
+  const s = sessions.filter((x) => x.state === top).sort((a, b) => b.at - a.at)[0];
+  const where = group.folders.length > 1 ? group.folders.find((f) => inFolder(s, f))?.name : null;
+  const more = sessions.length - 1;
+  return (
+    <div className={`dp-claude ${top}`} role="status">
+      {top === "working" ? <span className="spinner dark" aria-hidden="true" /> : <IconSparkles size={14} />}
+      <span className="dp-claude-text">
+        {CLAUDE_LABEL[top]}
+        {where && ` · ${where}`}
+        {more > 0 && ` · +${more}`}
+      </span>
+      <span className="dp-claude-when">{ago(s.at)}</span>
+    </div>
+  );
+}
+
+type QuickId = ActionKind | "folder" | "tasks" | "notes" | "config";
+
+interface Quick {
+  id: QuickId;
+  label: string;
+  icon: ReactNode;
+  /** Sin esto, el botón queda apagado (por ejemplo, el grupo no tiene terminales configuradas). */
+  enabled: boolean;
+  run: () => Promise<unknown> | void;
+  /** Si al terminar se pliega el dock (las que abren algo afuera). */
+  leaves?: boolean;
+}
+
 interface PanelProps {
   group: Group;
-  top: number;
-  infos: Record<string, GitInfo>;
+  row: boolean;
+  /** Lugar en la barra (para el atajo Ctrl+Alt+N). */
+  slot: number;
   icons: Record<string, string | null>;
   sessions: ClaudeSession[];
   general: WindowLayout | undefined;
@@ -788,20 +974,25 @@ interface PanelProps {
   excluded: string[];
   onExcluded: (ids: string[]) => void;
   onConfigure: () => void;
-  /** Abre las tareas de un proyecto en la app (y esa tarea, si hay). */
-  onTask: (folderId: string, taskId?: string) => void;
+  /** Abre una pestaña de un proyecto en la app (y una tarea, si hay). */
+  onOpenApp: (folderId: string, tab: Tab, taskId?: string) => void;
   onAddTask: (folderId: string, title: string) => Promise<void>;
   /** Cierra las ventanas del grupo. */
   onClose: () => void;
   onDone: () => void;
 }
 
-/** Acciones rápidas de un grupo: elegir qué proyectos abrir y abrirlos; si ya está abierto, traerlo o cerrarlo. */
+/**
+ * El panel de un grupo, pensado como HUD: el nombre y su estado en una línea, la acción principal (abrir o traer al
+ * frente), accesos rápidos a cada cosa del grupo y las primeras tareas. Elegir qué proyectos abrir queda a un clic.
+ */
 function GroupPanel(p: PanelProps) {
-  const { group, top, infos, icons, sessions, general, running, onFront, excluded, onExcluded, onConfigure, onTask, onDone } = p;
+  const { group, row, slot, icons, sessions, general, running, excluded, onExcluded, onDone } = p;
   const panel = useRef<HTMLDivElement>(null);
-  const [y, setY] = useState(top);
   const [state, setState] = useState<"idle" | "busy" | "done">("idle");
+  const [quick, setQuick] = useState<{ id: QuickId; done: boolean } | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [choosing, setChoosing] = useState(false);
   /** Cerrar pide un segundo clic. */
   const [closing, setClosing] = useState(false);
   useEffect(() => {
@@ -814,13 +1005,49 @@ function GroupPanel(p: PanelProps) {
   useEffect(() => {
     invoke("use_group", { group: group.id }).catch(() => {});
   }, [group.id]);
-  const [message, setMessage] = useState<string | null>(null);
 
   const selected = group.folders.filter((f) => !excluded.includes(f.id));
   const all = selected.length === group.folders.length;
+  const target = selected[0] ?? group.folders[0];
   const tasks = taskCount(group.folders);
+  const style = usePanelPos(panel, `[data-tile="${group.id}"]`, row, [group.folders.length, message, choosing, sessions.length > 0]);
 
-  usePanelY(panel, top, setY, [group.folders.length, message, sessions.length]);
+  const automation = getAutomation(group);
+  const actions = [...automation.actions, ...(automation.groupActions ?? [])];
+  const has = (kind: ActionKind) => actions.some((a) => a.kind === kind && selected.some((f) => f.id === a.folderId));
+
+  /** Las acciones de un tipo de los proyectos marcados: las activas o, si no hay ninguna activa, todas. */
+  const runKind = async (kind: ActionKind) => {
+    const mine = actions.filter((a) => a.kind === kind && selected.some((f) => f.id === a.folderId));
+    const on = mine.filter((a) => a.enabled);
+    const warning = await launch(group, on.length > 0 ? on : mine, general);
+    if (warning) throw new Error(warning);
+  };
+
+  const quicks: Quick[] = [
+    { id: "editor", label: "Editor", icon: <IconCode size={18} />, enabled: has("editor"), run: () => runKind("editor"), leaves: true },
+    { id: "terminal", label: "Terminal", icon: <IconTerminal size={18} />, enabled: has("terminal"), run: () => runKind("terminal"), leaves: true },
+    { id: "url", label: "Navegador", icon: <IconGlobe size={18} />, enabled: has("url"), run: () => runKind("url"), leaves: true },
+    { id: "folder", label: "Carpeta", icon: <IconFolder size={18} />, enabled: !!target, run: () => openFolder(target!.path), leaves: true },
+    { id: "tasks", label: "Tareas", icon: <IconList size={18} />, enabled: !!target, run: () => p.onOpenApp(target!.id, "tasks") },
+    { id: "notes", label: "Notas", icon: <IconNotes size={18} />, enabled: !!target, run: () => p.onOpenApp(target!.id, "notes") },
+    { id: "command", label: "Comandos", icon: <IconPlay size={16} />, enabled: has("command"), run: () => runKind("command") },
+    { id: "config", label: "Ajustes", icon: <IconSettings size={18} />, enabled: true, run: p.onConfigure },
+  ];
+
+  const runQuick = async (q: Quick) => {
+    setMessage(null);
+    setQuick({ id: q.id, done: false });
+    try {
+      await q.run();
+      setQuick({ id: q.id, done: true });
+      if (q.leaves) window.setTimeout(onDone, 450);
+      else window.setTimeout(() => setQuick(null), 1200);
+    } catch (e) {
+      setQuick(null);
+      setMessage(e instanceof Error ? e.message : String(e));
+    }
+  };
 
   const toggle = (id: string) => onExcluded(excluded.includes(id) ? excluded.filter((x) => x !== id) : [...excluded, id]);
 
@@ -837,105 +1064,32 @@ function GroupPanel(p: PanelProps) {
     setTimeout(onDone, 650);
   };
 
+  const icon = group.folders.map((f) => icons[f.path]).find(Boolean);
+  const status = [running ? "Abierto" : "Cerrado", taskLabel(tasks)].filter(Boolean).join(" · ");
+
   return (
-    <div ref={panel} className="dock-panel" style={{ top: y }} role="dialog" aria-label={`Abrir ${group.name}`}>
+    <div ref={panel} className="dock-panel" style={style} role="dialog" aria-label={group.name}>
       <header className="dp-head">
-        <span className="tile dp-tile">
-          {(() => {
-            const icon = group.folders.map((f) => icons[f.path]).find(Boolean);
-            return icon ? <img src={icon} alt="" /> : initials(group.name);
-          })()}
-        </span>
+        <span className="tile dp-tile">{icon ? <img src={icon} alt="" /> : initials(group.name)}</span>
         <div className="dp-title">
           <span className="dp-name">{group.name}</span>
           <span className="dp-sub">
-            <span className={`dot tasks-${taskTone(tasks) ?? "none"}`} aria-hidden="true" />
-            {taskLabel(tasks) ?? "Sin tareas pendientes"}
-            {group.category && <span className="muted"> · {CATEGORY_LABEL[group.category]}</span>}
+            <span className={running ? "dot live" : "dot tasks-none"} aria-hidden="true" />
+            {status}
           </span>
         </div>
-        <IconButton label={`Configurar ${group.name}`} tip="Configurar" className="spin" onClick={onConfigure}>
-          <IconSettings />
-        </IconButton>
+        {slot <= 9 && <kbd className="dp-kbd" title={`Ctrl+Alt+${slot}: ${running ? "traer al frente" : "abrir el grupo"}`}>Ctrl+Alt+{slot}</kbd>}
       </header>
 
-      {sessions.length > 0 && (
-        <ul className="dp-claude" aria-label="Claude Code">
-          {[...sessions].sort((a, b) => b.at - a.at).map((s) => (
-            <li key={s.id} className={`dp-claude-row ${s.state}`}>
-              <span className="dp-claude-icon">
-                <IconSparkles size={14} />
-              </span>
-              <span className="dp-text">
-                <span className="dp-row-name">{CLAUDE_LABEL[s.state]}</span>
-                <span className="dp-branch">
-                  {group.folders.find((f) => inFolder(s, f))?.name} · {ago(s.at)}
-                </span>
-              </span>
-              {s.state === "working" && <span className="spinner dark" aria-hidden="true" />}
-            </li>
-          ))}
-        </ul>
-      )}
+      <ClaudeLine group={group} sessions={sessions} />
 
-      {group.folders.length === 0 ? (
-        <p className="muted small dp-empty">Este grupo no tiene proyectos.</p>
-      ) : (
-        <>
-          <div className="dp-list-head">
-            <span>Proyectos</span>
-            <button className="dp-all" onClick={() => onExcluded(all ? group.folders.map((f) => f.id) : [])}>
-              {all ? "Ninguno" : "Todos"}
-            </button>
-          </div>
-          <ul className="dp-list">
-            {group.folders.map((f, n) => {
-              const on = !excluded.includes(f.id);
-              const info = infos[f.path];
-              const own = taskCount([f]);
-              const label = taskLabel(own);
-              return (
-                <li key={f.id} style={{ "--i": n } as CSSProperties}>
-                  <label className={on ? "dp-row on" : "dp-row"}>
-                    <input type="checkbox" className="sr-only" checked={on} onChange={() => toggle(f.id)} />
-                    <span className="dp-check" aria-hidden="true">{on && <IconCheck size={12} strokeWidth={3} />}</span>
-                    <ProjectIcon folder={f} icon={icons[f.path]} />
-                    <span className="dp-text">
-                      <span className="dp-row-name">{f.name}</span>
-                      <span className="dp-branch mono">{info?.isRepo ? info.branch : "sin git"}</span>
-                    </span>
-                    {label && <span className={`dot tasks-${taskTone(own)}`} title={label} aria-label={label} />}
-                  </label>
-                </li>
-              );
-            })}
-          </ul>
-        </>
-      )}
-
-      <OpenTasks group={group} target={selected[0] ?? group.folders[0]} onTask={onTask} onAdd={p.onAddTask} />
-
-      {message && <div className="dp-msg" role="alert">{message}</div>}
-
-      {running ? (
-        <div className="dp-actions">
-          <button
-            className={closing ? "btn-ghost dp-front dp-close confirm" : "btn-ghost dp-front dp-close"}
-            onClick={() => (closing ? p.onClose() : setClosing(true))}
-          >
-            <IconX size={14} />
-            {closing ? "¿Cerrar todo?" : "Cerrar"}
-          </button>
-          <IconButton label="Volver a abrir lo marcado" tip="Volver a abrir" onClick={open}>
-            {state === "busy" ? <span className="spinner dark" aria-hidden="true" /> : <IconPlay size={14} />}
-          </IconButton>
-          <button className="btn-primary dp-open" onClick={onFront}>
-            <IconFront size={14} />
+      <div className="dp-main">
+        {running ? (
+          <button className="btn-primary dp-open" onClick={p.onFront}>
+            <IconFront size={15} />
             Traer al frente
           </button>
-        </div>
-      ) : (
-        <div className="dp-actions">
+        ) : (
           <button className={state === "done" ? "btn-primary dp-open done" : "btn-primary dp-open"} disabled={selected.length === 0 || state !== "idle"} onClick={open}>
             {state === "busy" ? (
               <>
@@ -954,8 +1108,73 @@ function GroupPanel(p: PanelProps) {
               </>
             )}
           </button>
-        </div>
+        )}
+        {group.folders.length > 1 && (
+          <button
+            className="dp-side"
+            aria-expanded={choosing}
+            aria-label={`Elegir proyectos: ${selected.length} de ${group.folders.length}`}
+            title="Elegir qué proyectos abrir"
+            onClick={() => setChoosing(!choosing)}
+          >
+            {selected.length}/{group.folders.length}
+            <IconChevron size={12} strokeWidth={2.5} style={{ transform: "rotate(90deg)" }} />
+          </button>
+        )}
+        {running && (
+          <button
+            className={closing ? "dp-side dp-close confirm" : "dp-side dp-close"}
+            aria-label={closing ? "Confirmar: cerrar las ventanas del grupo" : "Cerrar las ventanas del grupo"}
+            title="Cerrar las ventanas del grupo"
+            onClick={() => (closing ? p.onClose() : setClosing(true))}
+          >
+            <IconX size={15} />
+            {closing && "¿Cerrar?"}
+          </button>
+        )}
+      </div>
+
+      {choosing && (
+        <ul className="dp-list" aria-label="Proyectos a abrir">
+          {group.folders.map((f) => {
+            const on = !excluded.includes(f.id);
+            return (
+              <li key={f.id}>
+                <label className={on ? "dp-row on" : "dp-row"}>
+                  <input type="checkbox" className="sr-only" checked={on} onChange={() => toggle(f.id)} />
+                  <span className="dp-check" aria-hidden="true">{on && <IconCheck size={11} strokeWidth={3} />}</span>
+                  <ProjectIcon folder={f} icon={icons[f.path]} />
+                  <span className="dp-text"><span className="dp-row-name">{f.name}</span></span>
+                </label>
+              </li>
+            );
+          })}
+        </ul>
       )}
+
+      <div className="dp-hud" role="group" aria-label="Accesos rápidos">
+        {quicks.map((q, i) => {
+          const busy = quick?.id === q.id && !quick.done;
+          const done = quick?.id === q.id && quick.done;
+          return (
+            <button
+              key={q.id}
+              className={done ? "dp-quick done" : "dp-quick"}
+              style={{ "--i": i } as CSSProperties}
+              disabled={!q.enabled || (!!quick && !done)}
+              title={q.enabled ? q.label : `${q.label}: no hay nada configurado`}
+              onClick={() => runQuick(q)}
+            >
+              <span className="dp-quick-icon">{busy ? <span className="spinner dark" aria-hidden="true" /> : done ? <IconCheck size={18} strokeWidth={2.5} /> : q.icon}</span>
+              {q.label}
+            </button>
+          );
+        })}
+      </div>
+
+      <OpenTasks group={group} target={target} onTask={(folderId, taskId) => p.onOpenApp(folderId, "tasks", taskId)} onAdd={p.onAddTask} />
+
+      {message && <div className="dp-msg" role="alert">{message}</div>}
     </div>
   );
 }

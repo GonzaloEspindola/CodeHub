@@ -1,0 +1,264 @@
+/* ---------- Modo trabajo (dock) ----------
+   El dock siempre usa la paleta oscura (html.dock): vive al lado de editores y terminales oscuros.
+   Puede ir contra cualquier borde (data-edge): a los costados la barra es una columna; arriba o abajo, una fila.
+   Las animaciones son solo de transform y opacity: la ventana es transparente y está siempre encima, y cualquier
+   repintado se paga en cada cuadro. */
+
+/* Las ventanas transparentes (dock, zonas, avisos): solo se ve lo que se dibuja. */
+html.dock, html.dock body, html.dock #root { background: transparent; overflow: hidden; }
+html.dock body { user-select: none; }
+
+.dock-root { position: fixed; inset: 0; --bar: 76px; --tile: 52px; --gap: 8px; }
+/* Hacia dónde entra cada cosa: desde el borde. */
+.dock-root[data-edge="left"] { --in-x: -1; --in-y: 0; }
+.dock-root[data-edge="right"] { --in-x: 1; --in-y: 0; }
+.dock-root[data-edge="top"] { --in-x: 0; --in-y: -1; }
+.dock-root[data-edge="bottom"] { --in-x: 0; --in-y: 1; }
+
+/* ---------- Pestaña plegada ---------- */
+
+.dock-handle { position: absolute; padding: 0; border: 0; background: rgba(39, 39, 42, .82); color: rgba(255, 255, 255, .9); display: grid; place-items: center; overflow: hidden; box-shadow: 0 4px 14px rgba(0, 0, 0, .3); transition: width var(--base) var(--ease), height var(--base) var(--ease), background-color var(--fast) ease; animation: dock-in var(--slow) var(--ease) both; }
+.dock-handle .icon { opacity: 0; transition: opacity var(--fast) ease; }
+.dock-handle:hover { background: #3f3f46; }
+.dock-handle:hover .icon { opacity: 1; }
+.dock-root[data-edge="left"] .dock-handle, .dock-root[data-edge="right"] .dock-handle { top: 50%; translate: 0 -50%; width: 9px; height: 64px; }
+.dock-root[data-edge="left"] .dock-handle { left: 0; border-radius: 0 10px 10px 0; }
+.dock-root[data-edge="right"] .dock-handle { right: 0; border-radius: 10px 0 0 10px; }
+.dock-root[data-edge="right"] .dock-handle .icon { rotate: 180deg; }
+.dock-root[data-edge="top"] .dock-handle, .dock-root[data-edge="bottom"] .dock-handle { left: 50%; translate: -50% 0; width: 64px; height: 9px; }
+.dock-root[data-edge="top"] .dock-handle { top: 0; border-radius: 0 0 10px 10px; }
+.dock-root[data-edge="top"] .dock-handle .icon { rotate: 90deg; }
+.dock-root[data-edge="bottom"] .dock-handle { bottom: 0; border-radius: 10px 10px 0 0; }
+.dock-root[data-edge="bottom"] .dock-handle .icon { rotate: -90deg; }
+.dock-root[data-edge="left"] .dock-handle:hover, .dock-root[data-edge="right"] .dock-handle:hover { width: 16px; height: 76px; }
+.dock-root[data-edge="top"] .dock-handle:hover, .dock-root[data-edge="bottom"] .dock-handle:hover { width: 76px; height: 16px; }
+/* Se enciende cuando Claude terminó o necesita atención: late con opacidad (no repinta). */
+.dock-handle[data-attention] { animation: dock-in var(--slow) var(--ease) both, beacon 2.2s ease-in-out infinite; }
+.dock-handle[data-attention="done"] { background: var(--ok-dot); }
+.dock-handle[data-attention="waiting"] { background: var(--warn-dot); }
+.dock-root[data-edge="left"] .dock-handle[data-attention], .dock-root[data-edge="right"] .dock-handle[data-attention] { width: 12px; }
+.dock-root[data-edge="top"] .dock-handle[data-attention], .dock-root[data-edge="bottom"] .dock-handle[data-attention] { height: 12px; }
+
+/* ---------- Zona: la barra y, al lado, el panel ---------- */
+
+.dock-zone { position: absolute; padding: var(--gap); }
+.dock-root[data-edge="left"] .dock-zone { left: 0; top: 50%; translate: 0 -50%; }
+.dock-root[data-edge="right"] .dock-zone { right: 0; top: 50%; translate: 0 -50%; }
+.dock-root[data-edge="top"] .dock-zone { top: 0; left: 50%; translate: -50% 0; }
+.dock-root[data-edge="bottom"] .dock-zone { bottom: 0; left: 50%; translate: -50% 0; }
+
+.dock-rail { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 0 10px; width: var(--bar); max-height: calc(100vh - 2 * var(--gap)); border: 1px solid rgba(255, 255, 255, .07); border-radius: 20px; background: rgba(24, 24, 27, .97); box-shadow: 0 18px 50px -12px rgba(0, 0, 0, .7), 0 2px 8px rgba(0, 0, 0, .4); animation: dock-in 260ms var(--ease) both; }
+.dock-root[data-edge="top"] .dock-rail, .dock-root[data-edge="bottom"] .dock-rail { flex-direction: row; padding: 0 10px 0 12px; width: auto; height: var(--bar); max-width: calc(100vw - 2 * var(--gap)); max-height: none; }
+.dock-root:not(.bar)[data-phase="closing"] .dock-rail, .dock-root[data-phase="closing"] .dock-panel { animation: dock-out var(--fast) var(--ease-in-out) both; }
+
+/* Barra fija: pegada al borde de punta a punta, como la barra de tareas. */
+.dock-root.bar .dock-zone { padding: 0; translate: none; }
+.dock-root.bar[data-edge="left"] .dock-zone, .dock-root.bar[data-edge="right"] .dock-zone { top: 0; bottom: 0; }
+.dock-root.bar[data-edge="top"] .dock-zone, .dock-root.bar[data-edge="bottom"] .dock-zone { left: 0; right: 0; }
+.dock-root.bar .dock-rail { border: 0; border-radius: 0; background: #18181b; box-shadow: 0 0 16px rgba(0, 0, 0, .35); animation: dock-in var(--slow) var(--ease) both; }
+.dock-root.bar[data-edge="left"] .dock-rail, .dock-root.bar[data-edge="right"] .dock-rail { height: 100%; max-height: none; }
+.dock-root.bar[data-edge="top"] .dock-rail, .dock-root.bar[data-edge="bottom"] .dock-rail { width: 100%; max-width: none; }
+.dock-root.bar[data-edge="left"] .dock-rail { border-right: 1px solid rgba(255, 255, 255, .06); }
+.dock-root.bar[data-edge="right"] .dock-rail { border-left: 1px solid rgba(255, 255, 255, .06); }
+.dock-root.bar[data-edge="top"] .dock-rail { border-bottom: 1px solid rgba(255, 255, 255, .06); }
+.dock-root.bar[data-edge="bottom"] .dock-rail { border-top: 1px solid rgba(255, 255, 255, .06); }
+
+.brand-mark.rail-brand { width: 36px; height: 36px; flex: none; border-radius: 11px; background: linear-gradient(180deg, #2f2f35, #26262b); color: #e4e4e7; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .06), 0 0 0 1px rgba(255, 255, 255, .06); }
+
+/* La lista de grupos se desplaza si no entra (sin barra de desplazamiento visible). */
+.rail-groups { flex: 0 1 auto; min-height: 0; min-width: 0; align-self: stretch; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 4px 0; overflow: auto; scrollbar-width: none; overscroll-behavior: contain; }
+.rail-groups::-webkit-scrollbar { display: none; }
+.dock-root[data-edge="top"] .rail-groups, .dock-root[data-edge="bottom"] .rail-groups { flex-direction: row; padding: 0 4px; }
+.dock-root.bar .rail-groups { flex: 1 1 auto; }
+.rail-sep { flex: none; width: 28px; height: 1px; margin: 3px 0; background: rgba(255, 255, 255, .07); }
+.dock-root[data-edge="top"] .rail-sep, .dock-root[data-edge="bottom"] .rail-sep { width: 1px; height: 28px; margin: 0 3px; }
+.rail-empty { padding: 6px 4px; font-size: 11px; color: var(--muted); text-align: center; }
+
+/* ---------- Íconos de grupo ---------- */
+
+.rail-item { position: relative; flex: none; transition: transform var(--base) var(--ease); }
+.rail-item.dragging, .dock-root[data-dropping] .rail-item { z-index: 3; transition: none; }
+.rail-item.dragging .rail-tile { transform: scale(1.08); box-shadow: 0 10px 24px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .14); cursor: grabbing; }
+.dock-root[data-dragging] .rail-tile:not(:active) { pointer-events: none; }
+
+.rail-tile, .rail-btn { position: relative; flex: none; padding: 0; border: 0; display: grid; place-items: center; }
+/* Todos con su color: el estado se marca con la pestaña del borde y el fondo, nunca apagando el ícono. */
+.rail-tile { width: var(--tile); height: var(--tile); border-radius: 14px; background: #26262b; color: #e4e4e7; font-size: 14px; font-weight: 600; letter-spacing: -.01em; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05), 0 0 0 1px rgba(255, 255, 255, .04); touch-action: none; transition: transform var(--base) var(--spring), box-shadow var(--base) ease, background-color var(--fast) ease; animation: rise var(--slow) var(--ease) both; animation-delay: calc(60ms + min(var(--i, 0), 14) * 22ms); }
+.rail-tile:hover { background: #2f2f35; transform: scale(1.06); }
+.rail-tile:active { transform: scale(.95); }
+.rail-face { position: relative; z-index: 1; width: 100%; height: 100%; display: grid; place-items: center; border-radius: inherit; }
+.rail-tile img { width: 100%; height: 100%; padding: 10px; object-fit: contain; border-radius: inherit; -webkit-user-drag: none; }
+/* Abierto (con ventanas): un poco más claro y con borde. Al frente: además, apenas elevado. */
+.rail-item.live .rail-tile { background: #303036; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07), 0 0 0 1px rgba(255, 255, 255, .12); }
+.rail-item.live.front .rail-tile { background: #38383f; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), 0 0 0 1px rgba(255, 255, 255, .22), 0 4px 12px rgba(0, 0, 0, .45); }
+.rail-tile.active { box-shadow: 0 0 0 2px #18181b, 0 0 0 4px #f4f4f5 !important; }
+
+/* La pestaña del lado del borde, como en la barra de tareas: punto si está abierto, larga si está al frente o elegido. */
+.rail-item::before { content: ""; position: absolute; z-index: 2; border-radius: 4px; background: #e4e4e7; opacity: 0; transition: width var(--base) var(--spring), height var(--base) var(--spring), opacity var(--fast) ease; }
+.dock-root[data-edge="left"] .rail-item::before, .dock-root[data-edge="right"] .rail-item::before { top: 50%; width: 4px; height: 6px; translate: 0 -50%; }
+.dock-root[data-edge="left"] .rail-item::before { left: -10px; }
+.dock-root[data-edge="right"] .rail-item::before { right: -10px; }
+.dock-root[data-edge="top"] .rail-item::before, .dock-root[data-edge="bottom"] .rail-item::before { left: 50%; width: 6px; height: 4px; translate: -50% 0; }
+.dock-root[data-edge="top"] .rail-item::before { top: -10px; }
+.dock-root[data-edge="bottom"] .rail-item::before { bottom: -10px; }
+.rail-item.live::before { opacity: 1; background: var(--ok-dot); }
+.rail-item:hover::before { opacity: 1; }
+.dock-root[data-edge="left"] .rail-item.front::before, .dock-root[data-edge="right"] .rail-item.front::before { height: 18px; }
+.dock-root[data-edge="top"] .rail-item.front::before, .dock-root[data-edge="bottom"] .rail-item.front::before { width: 18px; }
+.rail-item.on::before { opacity: 1; background: #f4f4f5; }
+.dock-root[data-edge="left"] .rail-item.on::before, .dock-root[data-edge="right"] .rail-item.on::before { height: 26px; }
+.dock-root[data-edge="top"] .rail-item.on::before, .dock-root[data-edge="bottom"] .rail-item.on::before { width: 26px; }
+.dock-root[data-dragging] .rail-item::before { opacity: 0; }
+
+/* Número del atajo (Ctrl+Alt+N), discreto en la esquina; se ve al pasar por la barra. */
+.rail-key { position: absolute; top: 3px; right: 4px; z-index: 2; min-width: 12px; font-size: 9px; font-weight: 700; line-height: 12px; color: rgba(244, 244, 245, .55); font-variant-numeric: tabular-nums; opacity: 0; transition: opacity var(--fast) ease; pointer-events: none; }
+.dock-rail:hover .rail-key { opacity: 1; }
+.dock-root[data-dragging] .rail-key { opacity: 0; }
+
+/* Tareas abiertas como pie del ícono: azul si hay algo en curso, ámbar si solo hay pendientes. */
+.rail-tile.has-tasks { grid-template-rows: minmax(0, 1fr) 15px; place-items: stretch; }
+.rail-tile.has-tasks .rail-face { min-height: 0; }
+.rail-tile.has-tasks img { padding: 6px 12px 2px; }
+.rail-tasks { position: relative; z-index: 1; border-radius: 0 0 14px 14px; font-size: 9px; font-weight: 700; line-height: 15px; text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05); animation: fade var(--base) ease both; }
+.rail-tasks.tasks-doing { background: rgba(96, 165, 250, .16); color: #93c5fd; }
+.rail-tasks.tasks-todo { background: rgba(251, 191, 36, .13); color: #fcd34d; }
+
+/* Claude Code en el fondo del ícono: un brillo que gira mientras trabaja, ámbar que late si espera, verde si terminó. */
+.claude-glow { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none; animation: fade var(--slow) var(--ease) both; }
+.claude-glow::before { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.claude-glow.working { background: rgba(217, 119, 87, .16); box-shadow: inset 0 0 0 1.5px rgba(217, 119, 87, .35); }
+.claude-glow.working::before { inset: -40%; border-radius: 0; background: conic-gradient(from 0deg, transparent 0 55%, rgba(217, 119, 87, .55) 90%, transparent 100%); animation: spin 1.6s linear infinite; }
+.claude-glow.waiting { background: rgba(217, 119, 6, .24); box-shadow: inset 0 0 0 1.5px rgba(251, 191, 36, .5); animation: fade var(--slow) var(--ease) both, ring-pulse 1.4s ease-in-out infinite; }
+.claude-glow.done { background: rgba(22, 163, 74, .2); box-shadow: inset 0 0 0 1.5px rgba(74, 222, 128, .45); }
+
+/* ---------- Botones de la barra ---------- */
+
+.rail-btn { width: 44px; height: 44px; border-radius: 12px; background: transparent; color: #8b8b94; }
+.rail-btn:hover { background: #26262b; color: #f4f4f5; }
+.rail-btn:active { transform: scale(.92); }
+.rail-btn.pinned { background: #26262b; color: #e4e4e7; }
+.rail-btn.rail-add { width: var(--tile); height: var(--tile); border-radius: 14px; border: 1.5px dashed rgba(255, 255, 255, .14); color: #71717a; }
+.rail-btn.rail-add:hover, .rail-btn.rail-add.active { border-style: solid; border-color: rgba(255, 255, 255, .35); color: #f4f4f5; background: #222226; }
+/* Actualización disponible: un punto verde, para que se note sin molestar. */
+.rail-btn.rail-update { color: var(--ink); }
+.rail-btn.rail-update::before { content: ""; position: absolute; top: 7px; right: 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--ok-dot); box-shadow: 0 0 0 2px #18181b; }
+.rail-btn.rail-update:disabled::before { display: none; }
+
+/* El nombre al pasar el mouse: uno solo, ubicado desde JS (la lista se desplaza y recortaría un ::after). */
+.rail-tip { position: absolute; z-index: 20; padding: 5px 9px; border-radius: 7px; background: #3f3f46; color: #fff; font-size: 12px; font-weight: 500; white-space: nowrap; pointer-events: none; box-shadow: 0 6px 16px rgba(0, 0, 0, .4); animation: tip-in var(--fast) var(--ease) 220ms both; }
+.dock-root[data-edge="left"] .rail-tip { translate: 0 -50%; }
+.dock-root[data-edge="right"] .rail-tip { translate: -100% -50%; }
+.dock-root[data-edge="top"] .rail-tip { translate: -50% 0; }
+.dock-root[data-edge="bottom"] .rail-tip { translate: -50% -100%; }
+
+/* ---------- Panel del grupo (HUD) ---------- */
+
+.dock-panel { position: absolute; width: 304px; max-height: calc(100vh - 2 * var(--gap)); overflow-y: auto; scrollbar-width: thin; display: flex; flex-direction: column; gap: 12px; padding: 14px; border: 1px solid rgba(255, 255, 255, .08); border-radius: 18px; background: var(--surface); box-shadow: 0 24px 60px -12px rgba(0, 0, 0, .7), 0 2px 8px rgba(0, 0, 0, .4); animation: panel-in 200ms var(--ease) both; }
+.dock-root[data-edge="left"] .dock-panel { left: calc(100% + var(--gap)); }
+.dock-root[data-edge="right"] .dock-panel { right: calc(100% + var(--gap)); }
+.dock-root[data-edge="top"] .dock-panel { top: calc(100% + var(--gap)); max-height: calc(100vh - var(--bar) - 4 * var(--gap)); }
+.dock-root[data-edge="bottom"] .dock-panel { bottom: calc(100% + var(--gap)); max-height: calc(100vh - var(--bar) - 4 * var(--gap)); }
+.dock-root:not(.bar) .dock-panel { margin: 0; }
+
+.dp-head { display: flex; align-items: center; gap: 12px; }
+.tile.dp-tile { width: 40px; height: 40px; background: #26262b; }
+.dp-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.dp-name { font-size: 15px; font-weight: 600; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dp-sub { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; }
+.dp-sub .dot { flex: none; }
+.dp-sub .dot.live { background: var(--ok-dot); }
+.dp-kbd { flex: none; align-self: flex-start; padding: 2px 6px; border-radius: 6px; background: #26262b; color: #a1a1aa; font-family: var(--mono); font-size: 10.5px; line-height: 16px; box-shadow: inset 0 -1px 0 rgba(255, 255, 255, .06); }
+
+/* Claude: una sola línea con lo más importante. */
+.dp-claude { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 10px; background: rgba(217, 119, 87, .1); color: #f0a080; font-size: 12px; font-weight: 500; animation: rise var(--base) var(--ease) both; }
+.dp-claude .icon { flex: none; }
+.dp-claude-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dp-claude-when { flex: none; color: var(--muted); font-weight: 400; }
+.dp-claude.waiting { background: rgba(217, 119, 6, .14); color: #fbbf24; }
+.dp-claude.done { background: rgba(22, 163, 74, .13); color: #4ade80; }
+
+/* Acción principal y elegir proyectos. */
+.dp-main { display: flex; gap: 6px; }
+.btn-primary.dp-open { flex: 1; height: 40px; border-radius: 11px; }
+.btn-primary.dp-open:disabled { cursor: default; }
+.btn-primary.dp-open.done { background: var(--ok-dot); color: #fff; }
+.dp-side { height: 40px; min-width: 40px; flex: none; padding: 0 10px; border: 0; border-radius: 11px; background: #26262b; color: var(--ink-2); display: inline-flex; align-items: center; justify-content: center; gap: 4px; font: inherit; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.dp-side:hover { background: #2f2f35; color: var(--ink); }
+.dp-side[aria-expanded="true"] { background: #3f3f46; color: var(--ink); }
+.dp-side[aria-expanded="true"] .icon { rotate: 180deg; }
+.dp-side.dp-close:hover { color: #f87171; }
+.dp-side.dp-close.confirm { padding: 0 12px; background: rgba(220, 38, 38, .18); color: #f87171; }
+
+/* Accesos rápidos: una grilla de botones con ícono y nombre. */
+.dp-hud { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.dp-quick { position: relative; height: 58px; padding: 0; border: 0; border-radius: 12px; background: #232327; color: var(--ink-2); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; font: inherit; font-size: 11px; font-weight: 500; animation: rise var(--base) var(--ease) both; animation-delay: calc(30ms + var(--i, 0) * 18ms); }
+.dp-quick:hover:not(:disabled) { background: #2e2e34; color: var(--ink); }
+.dp-quick:active:not(:disabled) { transform: scale(.95); }
+.dp-quick:disabled { opacity: .35; cursor: default; }
+.dp-quick-icon { width: 18px; height: 18px; display: grid; place-items: center; }
+.dp-quick.done { color: #4ade80; }
+
+/* Proyectos (solo al pedirlos). */
+.dp-list { list-style: none; margin: -4px -4px 0; padding: 0; display: flex; flex-direction: column; gap: 1px; animation: rise var(--base) var(--ease) both; }
+.dp-row { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 9px; cursor: pointer; }
+.dp-row:hover { background: var(--hover); }
+.dp-row:has(input:focus-visible) { outline: 2px solid var(--ink); outline-offset: -2px; }
+.dp-check { width: 17px; height: 17px; flex: none; border: 1.5px solid #52525b; border-radius: 5px; color: #18181b; display: grid; place-items: center; }
+.dp-check .icon { animation: pop var(--base) var(--spring) both; }
+.dp-row.on .dp-check { border-color: var(--ink); background: var(--ink); }
+.dp-row .fav { width: 22px; height: 22px; border-radius: 6px; font-size: 9px; }
+.dp-row .fav, .dp-text { transition: opacity var(--base) ease; }
+.dp-row:not(.on) .fav, .dp-row:not(.on) .dp-text { opacity: .45; }
+.dp-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.dp-row-name { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dp-branch { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Tareas: anotar una y las primeras abiertas. */
+.dp-section { display: flex; flex-direction: column; gap: 6px; }
+.dp-list-head { display: flex; align-items: center; justify-content: space-between; padding: 0 2px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.dp-all { padding: 2px 6px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-2); font-size: 12px; font-weight: 500; letter-spacing: 0; text-transform: none; }
+.dp-all:hover { background: var(--hover); color: var(--ink); }
+.dp-task-new { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border: 1px dashed var(--line-strong); border-radius: 9px; color: var(--muted); }
+.dp-task-new:focus-within { border-style: solid; border-color: var(--ink-2); color: var(--ink); }
+.dp-task-new input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: transparent; color: var(--ink); font: inherit; font-size: 13px; outline: none; }
+.dp-task-new input::placeholder { color: var(--muted); }
+.dp-task-list { list-style: none; margin: 0 -4px; padding: 0; display: flex; flex-direction: column; gap: 1px; }
+.dp-task { width: 100%; display: flex; align-items: center; gap: 9px; padding: 5px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--ink-2); font: inherit; font-size: 13px; text-align: left; }
+.dp-task:hover { background: var(--hover); color: var(--ink); }
+.dp-task .dot { flex: none; }
+html.dock .task-dot-todo { background: var(--warn-dot); }
+.dp-task-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dp-task-project { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--muted); }
+
+.dp-msg { padding: 8px 10px; border: 1px solid rgba(251, 191, 36, .3); border-radius: 9px; background: rgba(251, 191, 36, .1); color: #fcd34d; font-size: 12px; line-height: 1.5; animation: rise var(--base) var(--ease) both; }
+.dp-empty { margin: 0; }
+
+/* Panel de agregar proyectos. */
+.dp-actions { display: flex; gap: 8px; }
+.btn-ghost.dp-front { height: 40px; flex: none; }
+.tile.dp-add-tile { background: #26262b; color: var(--ink-2); }
+.dp-radio { width: 16px; height: 16px; flex: none; border: 1.5px solid #52525b; border-radius: 50%; transition: border-color var(--fast) ease, border-width var(--fast) var(--spring); }
+.dp-row.on .dp-radio { border: 5px solid var(--ink); }
+.dp-row:has(input:focus-visible) .dp-radio { outline: 2px solid var(--ink); outline-offset: 2px; }
+.dp-new { display: flex; flex-direction: column; gap: 8px; padding: 2px 8px 8px 34px; animation: rise var(--base) var(--ease) both; }
+.dp-new input { width: 100%; height: 32px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; font-size: 13px; }
+.dp-new input:focus { border-color: var(--ink-2); outline: none; }
+.dp-cats { display: flex; gap: 6px; }
+.dp-cat { height: 26px; padding: 0 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--muted); font: inherit; font-size: 12px; font-weight: 500; }
+.dp-cat:hover { border-color: var(--line-strong); color: var(--ink); }
+.dp-cat.cat-work[aria-checked="true"] { border-color: transparent; background: rgba(96, 165, 250, .16); color: #93c5fd; }
+.dp-cat.cat-personal[aria-checked="true"] { border-color: transparent; background: rgba(240, 160, 128, .16); color: #f0a080; }
+.dp-list-head.dp-sub-head { padding: 8px 8px 2px; list-style: none; }
+.dp-add-list { max-height: 50vh; overflow-y: auto; margin: 0 -4px; }
+
+/* ---------- Animaciones ---------- */
+
+@keyframes dock-in { from { opacity: 0; transform: translate(calc(var(--in-x) * 28px), calc(var(--in-y) * 28px)) scale(.98); } }
+@keyframes dock-out { to { opacity: 0; transform: translate(calc(var(--in-x) * 20px), calc(var(--in-y) * 20px)) scale(.98); } }
+@keyframes panel-in { from { opacity: 0; transform: translate(calc(var(--in-x) * 10px), calc(var(--in-y) * 10px)) scale(.97); } }
+@keyframes tip-in { from { opacity: 0; } }
+@keyframes beacon { 50% { opacity: .55; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .claude-glow.working::before, .claude-glow.waiting, .dock-handle[data-attention] { animation: none; }
+}

@@ -7,13 +7,14 @@ import AddFolderDialog, { type Target } from "./AddFolderDialog";
 import { ackClaude, claudeHooks, sessionsOf, topState, useClaudeSessions } from "./claude";
 import ClaudeConnect from "./ClaudeConnect";
 import DataDialog from "./DataDialog";
+import DockDialog from "./DockDialog";
 import { addFolders } from "./groups";
 import { useUpdate } from "./update";
 import { LayoutDialog } from "./LayoutEditor";
 import { DEFAULT_LAYOUT } from "./layout";
 import GroupConfig from "./GroupConfig";
 import GroupSection, { type View } from "./GroupSection";
-import { IconAlert, IconBriefcase, IconDock, IconDownload, IconFolder, IconFolderPlus, IconHome, IconGrid, IconLayers, IconList, IconPlus, IconLayout, IconSearch, IconSparkles, IconX } from "./icons";
+import { IconAlert, IconBriefcase, IconDock, IconDownload, IconFolder, IconFolderPlus, IconHome, IconGrid, IconLayers, IconList, IconPlus, IconLayout, IconPin, IconSearch, IconSparkles, IconX } from "./icons";
 import ProjectDetail, { type Tab } from "./ProjectDetail";
 import Tabs from "./Tabs";
 import { launch, launchGroup, rememberMode, savedMode, setMode, startedHidden, type Mode } from "./launch";
@@ -110,6 +111,7 @@ export default function App() {
   const [claudeConnected, setClaudeConnected] = useState<boolean | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [editingData, setEditingData] = useState(false);
+  const [editingDock, setEditingDock] = useState(false);
   const [editingLayout, setEditingLayout] = useState(false);
   const update = useUpdate();
   /** Si el modo trabajo (el dock) está activo; puede estarlo con la app abierta al lado. */
@@ -123,10 +125,20 @@ export default function App() {
   /** Último proyecto abierto: su ícono y nombre se transforman entre la lista y el detalle. */
   const [morphId, setMorphId] = useState<string | null>(null);
 
-  const refresh = useCallback(async (s: Store) => {
-    const paths = s.groups.flatMap((g) => g.folders.map((f) => f.path));
+  const infosRef = useRef(infos);
+  infosRef.current = infos;
+  const lastScan = useRef(0);
+
+  /**
+   * Estado de git de los proyectos. Con `onlyNew`, solo de las carpetas que todavía no se conocen: guardar una tarea
+   * o una nota no cambia git, y consultar todo lanzaba un proceso por proyecto en cada edición.
+   */
+  const refresh = useCallback(async (s: Store, onlyNew = false) => {
+    const paths = s.groups.flatMap((g) => g.folders.map((f) => f.path)).filter((p) => !onlyNew || !(p in infosRef.current));
+    if (paths.length === 0) return;
+    if (!onlyNew) lastScan.current = Date.now();
     const entries = await Promise.all(paths.map(async (p) => [p, await gitInfo(p)] as const));
-    setInfos(Object.fromEntries(entries));
+    setInfos((prev) => ({ ...prev, ...Object.fromEntries(entries) }));
   }, []);
 
   useEffect(() => {
@@ -157,8 +169,8 @@ export default function App() {
   useEffect(() => {
     const un = listen<string>("codehub-configure", (e) => showGroupConfigRef.current(e.payload));
     // El dock pide mostrar las tareas de un proyecto (y abrir una).
-    const unTasks = listen<{ groupId: string; folderId: string; taskId?: string }>("codehub-open-tasks", (e) =>
-      showProjectRef.current(e.payload.groupId, e.payload.folderId, "tasks", e.payload.taskId),
+    const unTasks = listen<{ groupId: string; folderId: string; taskId?: string; tab?: Tab }>("codehub-open-tasks", (e) =>
+      showProjectRef.current(e.payload.groupId, e.payload.folderId, e.payload.tab ?? "tasks", e.payload.taskId),
     );
     // El dock guardó algo (por ejemplo, agregó proyectos): se recarga.
     const unAdd = listen<string>(STORE_CHANGED, (e) => e.payload !== "main" && reloadRef.current());
@@ -174,7 +186,7 @@ export default function App() {
       loadStore().then((s) => {
         setStore(s);
         setLoaded(true);
-        refresh(s);
+        refresh(s, true);
       }),
     [refresh],
   );
@@ -186,7 +198,8 @@ export default function App() {
   }, [reload]);
 
   useEffect(() => {
-    const onFocus = () => refresh(store);
+    // Al volver a la app se pone al día git (lo que cambió mientras tanto), pero no más de una vez cada 15 s.
+    const onFocus = () => Date.now() - lastScan.current > 15_000 && refresh(store);
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, [store, refresh]);
@@ -211,7 +224,7 @@ export default function App() {
   const commit = (next: Store) => {
     setStore(next);
     saveStore(next);
-    refresh(next);
+    refresh(next, true);
   };
 
   const setExpandedSaved = (update: (prev: Set<string>) => Set<string>) =>
@@ -467,6 +480,10 @@ export default function App() {
           <IconFolder size={16} />
           Tus datos
         </button>
+        <button className="nav-item" onClick={() => setEditingDock(true)}>
+          <IconPin size={16} />
+          Barra de trabajo
+        </button>
         <button
           className={mode === "work" ? "nav-item work-mode on" : "nav-item work-mode"}
           aria-pressed={mode === "work"}
@@ -511,7 +528,7 @@ export default function App() {
         ) : current ? (
           <ProjectDetail
             // Con otra tarea elegida desde el dock se vuelve a montar, para abrirla.
-            key={`${current.folder.id}:${current.task ?? ""}`}
+            key={`${current.folder.id}:${current.tab ?? ""}:${current.task ?? ""}`}
             initialTab={current.tab}
             initialTask={current.task}
             group={current.group}
@@ -634,6 +651,7 @@ export default function App() {
         />
       )}
       {editingData && <DataDialog onClose={() => setEditingData(false)} />}
+      {editingDock && <DockDialog onClose={() => setEditingDock(false)} />}
       {connecting && (
         <ClaudeConnect onClose={() => setConnecting(false)} onChange={(s) => setClaudeConnected(s.installed)} />
       )}

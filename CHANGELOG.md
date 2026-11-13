@@ -5,6 +5,12 @@ los pasa a la versión nueva y ese texto es el que se ve al actualizar.
 
 ## [Sin publicar]
 
+- Barra de trabajo en cualquier borde: izquierda, derecha, arriba o abajo, oculta o fija. Se elige en «Barra de trabajo» (en la app).
+- Los grupos se ordenan arrastrándolos en la barra; el orden es el mismo en la app y en los atajos (Ctrl+Alt+N es el grupo N de la barra: si está abierto lo trae al frente, si no lo abre).
+- Barra más clara: todos los íconos con su color; los abiertos se marcan con una pestaña verde del lado del borde y el que está al frente, con una más larga. Doble clic en uno abierto lo trae al frente.
+- Panel del grupo más compacto, como un HUD: estado en una línea, acción principal, accesos rápidos (editor, terminal, navegador, carpeta, tareas, notas, comandos, ajustes) y las primeras tareas. Elegir qué proyectos abrir queda a un clic.
+- Rendimiento: el estado de git usa un solo proceso por proyecto (antes cuatro) y ya no se consulta al desplegar el dock ni en cada edición; las consultas pesadas no traban la interfaz; el dock hace menos trabajo mientras está abierto.
+
 ## [1.1.1] - 2026-10-30
 
 - «Tus datos»: la versión instalada y la de desarrollo comparten los datos; copia automática diaria (se guardan 30); carpeta de datos a elección, por ejemplo de OneDrive o Google Drive para tenerlos en la nube; si el archivo cambia desde afuera, CodeHub recarga.

@@ -1,5 +1,6 @@
 //! Atajos globales (funcionan con cualquier programa adelante):
-//! - Ctrl+Alt+1…9: trae al frente el grupo activo número N, en el orden de la sección «Ahora» del dock.
+//! - Ctrl+Alt+1…9: el grupo N de la barra del dock (en el orden que eligió el usuario): si está abierto lo trae al
+//!   frente; si no, lo abre.
 //! - Ctrl+Alt+0: vuelve al grupo que estaba al frente antes (para ir y venir entre dos proyectos).
 //! Windows le avisa a este proceso y el dock (que sabe el orden y la disposición) hace el resto.
 
