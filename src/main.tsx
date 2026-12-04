@@ -19,9 +19,9 @@ const isDock = label === "dock";
 // Los errores de la interfaz van al archivo de log (la versión instalada no tiene consola).
 window.addEventListener("error", (e) => void logError(`[${label}] ${e.message} (${e.filename}:${e.lineno})`).catch(() => {}));
 window.addEventListener("unhandledrejection", (e) => void logError(`[${label}] ${String(e.reason)}`).catch(() => {}));
-// La ventana de zonas (Ctrl al arrastrar) también es transparente y oscura.
-// La de avisos, también.
+// Las ventanas de escritorio comparten la paleta oscura transparente.
 if (isDock || label === "zones" || label === "toast") document.documentElement.classList.add("dock");
+if (label === "main") document.documentElement.classList.add("island-win");
 if (label === "zones" || label === "toast") document.documentElement.classList.add(label);
 
 ReactDOM.createRoot(document.getElementById("root")!).render(

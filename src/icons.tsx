@@ -189,3 +189,36 @@ export const IconCopy = make(
 );
 
 export const IconPencil = make(<path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z" />);
+
+export const IconChat = make(
+  <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />,
+);
+
+export const IconVolumeOn = make(
+  <>
+    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+    <path d="M15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14" />
+  </>,
+);
+
+export const IconVolumeOff = make(
+  <>
+    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+    <line x1="22" y1="9" x2="16" y2="15" />
+    <line x1="16" y1="9" x2="22" y2="15" />
+  </>,
+);
+
+export const IconArrowUpRight = make(<path d="M7 17 17 7M7 7h10v10" />);
+
+export const IconArrowUp = make(<path d="M12 19V5M5 12l7-7 7 7" />);
+
+export const IconMinus = make(<path d="M5 12h14" />);
+
+export const IconCompact = make(
+  <>
+    <rect x="3" y="7" width="18" height="10" rx="5" />
+    <circle cx="8" cy="12" r="1.5" fill="currentColor" stroke="none" />
+    <circle cx="16" cy="12" r="1.5" fill="currentColor" stroke="none" />
+  </>,
+);

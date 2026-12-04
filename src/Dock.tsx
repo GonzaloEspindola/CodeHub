@@ -29,9 +29,10 @@ import {
 } from "./icons";
 import { closeGroup, focusGroup, useActiveGroups, useFrontGroup } from "./layout";
 import { launch, launchGroup, savedDockEdge, savedDockStyle, setDockStyle, showApp, type DockEdge } from "./launch";
+import { Mascot } from "./Mascot";
 import type { Tab } from "./ProjectDetail";
 import { taskCount, taskLabel, taskTone } from "./status";
-import { ProjectIcon, initials } from "./ui";
+import { GroupAvatar, ProjectIcon } from "./ui";
 import { reducedMotion } from "./motion";
 import { useUpdate } from "./update";
 import { CATEGORY_LABEL, getAutomation, newTask, type ActionKind, type Category, type Group, type Store, type WindowLayout } from "./types";
@@ -584,10 +585,8 @@ export default function Dock() {
       ) : (
         <div className="dock-zone" ref={zone} onMouseEnter={bar ? expand : undefined}>
           <nav className="dock-rail" aria-label="Grupos">
-            <span className="brand-mark rail-brand" aria-hidden="true">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinecap="round" strokeLinejoin="round">
-                <path d="m8 7-5 5 5 5M16 7l5 5-5 5" />
-              </svg>
+            <span className="rail-brand" aria-hidden="true">
+              <Mascot size={32} mood={attention ?? "normal"} badge={attention} />
             </span>
             <div className="rail-groups" ref={railList} role="list">
               {groups.map((g, index) => {
@@ -628,7 +627,7 @@ export default function Dock() {
                       onClick={(e) => onTileClick(e, g)}
                     >
                       {claude && <ClaudeGlow state={claude} />}
-                      <span className="rail-face">{icon ? <img src={icon} alt="" draggable={false} /> : initials(g.name)}</span>
+                      <span className="rail-face"><GroupAvatar group={g} icon={icon} index={index} size={26} /></span>
                       {tone && <TaskFoot open={tasks.todo + tasks.doing} tone={tone} />}
                       {slot <= 9 && <span className="rail-key" aria-hidden="true">{slot}</span>}
                     </button>
@@ -835,12 +834,12 @@ function AddPanel({ row, paths, store, icons, onConfirm, onCancel }: AddProps) {
           )}
           {multiple && option("each", <span className="dp-text"><span className="dp-row-name">Un grupo por carpeta</span></span>)}
           {store.groups.length > 0 && <li key="existing" className="dp-list-head dp-sub-head"><span>Agregar a un grupo</span></li>}
-          {store.groups.map((g) => {
+          {store.groups.map((g, gi) => {
             const icon = g.folders.map((f) => icons[f.path]).find(Boolean);
             return option(
               g.id,
               <>
-                <span className="fav">{icon ? <img src={icon} alt="" /> : initials(g.name)}</span>
+                <span className="fav"><GroupAvatar group={g} icon={icon} index={gi} size={20} /></span>
                 <span className="dp-text">
                   <span className="dp-row-name">{g.name}</span>
                   <span className="dp-branch">{g.folders.length} {g.folders.length === 1 ? "proyecto" : "proyectos"}</span>
@@ -1070,7 +1069,7 @@ function GroupPanel(p: PanelProps) {
   return (
     <div ref={panel} className="dock-panel" style={style} role="dialog" aria-label={group.name}>
       <header className="dp-head">
-        <span className="tile dp-tile">{icon ? <img src={icon} alt="" /> : initials(group.name)}</span>
+        <span className="tile dp-tile"><GroupAvatar group={group} icon={icon} index={slot - 1} size={24} /></span>
         <div className="dp-title">
           <span className="dp-name">{group.name}</span>
           <span className="dp-sub">

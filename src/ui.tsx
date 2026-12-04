@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { IconCode, IconGlobe, IconSparkles, IconTerminal, IconZap } from "./icons";
+import { MiniMascot, mascotColor } from "./Mascot";
 import { reducedMotion, vtName } from "./motion";
-import type { ActionKind, Folder, Summary } from "./types";
+import type { ActionKind, Folder, Group, Summary } from "./types";
 
 export const initials = (name: string) =>
   name
@@ -22,14 +23,38 @@ export function Status({ summary }: { summary: Summary }) {
 }
 
 /** Ícono de un proyecto; con `morph`, se transforma en el del detalle al navegar. */
-export function ProjectIcon(p: { folder: Folder; icon?: string | null; large?: boolean; morph?: boolean }) {
+export function ProjectIcon(p: { folder: Folder; icon?: string | null; large?: boolean; morph?: boolean; index?: number }) {
   const { folder, icon, large } = p;
   const style = p.morph ? ({ viewTransitionName: vtName(folder.id, "icon") } as CSSProperties) : undefined;
   return (
     <span className={large ? "tile" : "fav"} style={style} aria-hidden="true">
-      {icon ? <img src={icon} alt="" /> : initials(folder.name)}
+      {icon ? <img src={icon} alt="" /> : <MiniMascot color={mascotColor(folder.id, p.index)} size={large ? 26 : 22} />}
     </span>
   );
+}
+
+/** Avatar de un grupo: favicon si existe, o mini-mascota de color. */
+export function GroupAvatar({
+  group,
+  icon,
+  index,
+  size = 24,
+  className,
+}: {
+  group: Pick<Group, "id" | "name">;
+  icon?: string | null;
+  index?: number;
+  size?: number;
+  className?: string;
+}) {
+  if (icon) {
+    return (
+      <span className={["group-avatar-img", className].filter(Boolean).join(" ")} style={{ width: size, height: size }} aria-hidden="true">
+        <img src={icon} alt="" draggable={false} />
+      </span>
+    );
+  }
+  return <MiniMascot color={mascotColor(group.id, index)} size={size} className={className} />;
 }
 
 /** Botón cuadrado con solo un ícono; `label` es su nombre accesible y el tooltip, salvo que `tip` diga otro (o `false`). */

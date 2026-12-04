@@ -1,12 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { findIcon, loadStore } from "./api";
+import { loadStore } from "./api";
 import { ackClaude, inFolder, type ClaudeSession } from "./claude";
-import { IconCheck, IconFront, IconSparkles, IconX } from "./icons";
-import { initials } from "./ui";
 import { focusGroup } from "./layout";
 import { showApp } from "./launch";
+import { Mascot } from "./Mascot";
 import { ALERT_EVENT, alertMessage, readNotify, type ClaudeAlert } from "./notify";
 import type { Folder, Group, WindowLayout } from "./types";
 
@@ -14,8 +13,6 @@ interface Item extends ClaudeAlert {
   group?: Group;
   folder?: Folder;
   layout?: WindowLayout;
-  /** Favicon o logo del proyecto. */
-  icon?: string | null;
   leaving?: boolean;
 }
 
@@ -25,11 +22,13 @@ const MAX = 3;
 const DONE_MS = 9000;
 const EXIT_MS = 180;
 
-const STATUS: Record<ClaudeAlert["state"], string> = { waiting: "Claude necesita tu permiso", done: "Claude terminó" };
+const STATUS: Record<ClaudeAlert["state"], string> = {
+  waiting: "Claude necesita tu permiso",
+  done: "Claude Code terminó",
+};
 
 /**
- * La ventana de avisos: tarjetas arriba o abajo al centro de la pantalla. No toma el foco; un clic lleva al proyecto
- * (trae sus ventanas al frente).
+ * La ventana de avisos: tarjetas arriba o abajo al centro de la pantalla (estilo isla de notificación).
  */
 export default function Toast() {
   const [items, setItems] = useState<Item[]>([]);
@@ -56,12 +55,10 @@ export default function Toast() {
         if (front === group.id) return;
       }
       setBottom(settings.position === "bottom");
-      const icon = folder ? await findIcon(folder.path).catch(() => null) : null;
-      const item: Item = { ...e.payload, group, folder, layout: store.layout, icon };
+      const item: Item = { ...e.payload, group, folder, layout: store.layout };
       setItems((list) => [item, ...list.filter((x) => x.id !== item.id)].slice(0, MAX));
       if (settings.sound) invoke("toast_sound", { state: item.state }).catch(() => {});
     });
-    // Un pedido de permiso que ya se respondió (la sesión siguió trabajando o terminó) deja de avisar.
     const onSessions = listen<ClaudeSession[]>("claude-sessions", (e) => {
       const waiting = new Set(e.payload.filter((s) => s.state === "waiting").map((s) => s.id));
       itemsRef.current
@@ -74,7 +71,6 @@ export default function Toast() {
     };
   }, []);
 
-  // La ventana mide lo que muestra; sin avisos, se oculta.
   useLayoutEffect(() => {
     if (items.length === 0) {
       invoke("toast_hide").catch(() => {});
@@ -91,32 +87,36 @@ export default function Toast() {
     if (!brought) await showApp();
   };
 
+  const ok = (item: Item) => {
+    if (item.state === "done") ackClaude([{ id: item.id, cwd: item.cwd, state: "done", at: 0 }]);
+    dismiss(item.id);
+  };
+
   return (
     <div ref={root} className={bottom ? "toasts bottom" : "toasts"}>
       {items.map((item) => (
-        <Card key={item.id} item={item} onGo={() => go(item)} onClose={() => dismiss(item.id)} />
+        <Card key={item.id} item={item} onGo={() => go(item)} onOk={() => ok(item)} />
       ))}
     </div>
   );
 }
 
-function Card({ item, onGo, onClose }: { item: Item; onGo: () => void; onClose: () => void }) {
+function Card({ item, onGo, onOk }: { item: Item; onGo: () => void; onOk: () => void }) {
   const [hover, setHover] = useState(false);
-  const closeRef = useRef(onClose);
-  closeRef.current = onClose;
+  const okRef = useRef(onOk);
+  okRef.current = onOk;
 
-  // Lo que terminó se va solo, salvo con el mouse encima.
   useEffect(() => {
     if (item.state !== "done" || hover) return;
-    const t = window.setTimeout(() => closeRef.current(), DONE_MS);
+    const t = window.setTimeout(() => okRef.current(), DONE_MS);
     return () => window.clearTimeout(t);
   }, [item.state, hover]);
 
-  // El proyecto es lo principal; el grupo, si se llama distinto, va al lado.
-  const cwdName = item.cwd.split(/[\/]/).filter(Boolean).pop() ?? item.cwd;
+  const cwdName = item.cwd.split(/[\\/]/).filter(Boolean).pop() ?? item.cwd;
   const project = item.folder?.name ?? item.group?.name ?? cwdName;
   const group = item.group && item.group.name !== project ? item.group.name : null;
   const message = alertMessage(item.message);
+  const headline = message || (item.state === "done" ? `Listo · ${project}` : `Esperando confirmación · ${project}`);
 
   return (
     <div
@@ -125,30 +125,26 @@ function Card({ item, onGo, onClose }: { item: Item; onGo: () => void; onClose: 
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
     >
-      <button className="toast-main" onClick={onGo} aria-label={`${STATUS[item.state]} en ${project}: ir al proyecto`}>
-        <span className="toast-face" aria-hidden="true">
-          {item.icon ? <img src={item.icon} alt="" /> : initials(project)}
-          <span className="toast-badge">
-            {item.state === "done" ? <IconCheck size={10} strokeWidth={3.5} /> : <IconSparkles size={10} strokeWidth={2.5} />}
-          </span>
-        </span>
-        <span className="toast-text">
-          <span className="toast-project">
-            <span className="toast-name">{project}</span>
-            {group && <span className="toast-group">{group}</span>}
-          </span>
+      <Mascot size={54} mood={item.state} />
+
+      <div className="toast-body">
+        <div className="toast-project">
+          <span className={item.state === "waiting" ? "dot dot-warn" : "dot dot-ok"} aria-hidden="true" />
+          <span className="toast-name">{project}</span>
           <span className="toast-status">{STATUS[item.state]}</span>
-          {message && <span className="toast-message" title={item.message}>{message}</span>}
-        </span>
-        <span className="toast-go">
-          <IconFront size={13} />
-          Ir
-        </span>
-      </button>
-      <button className="toast-close" aria-label="Cerrar aviso" onClick={onClose}>
-        <IconX size={12} />
-      </button>
-      {/* Se vuelve a montar al sacar el mouse: arranca de nuevo, igual que el plazo. */}
+          {group && <span className="toast-group">{group}</span>}
+        </div>
+        <div className="toast-headline" title={item.message || headline}>{headline}</div>
+        <div className="toast-actions">
+          <button type="button" className="toast-btn-primary" onClick={onGo}>
+            Abrir proyecto
+          </button>
+          <button type="button" className="toast-btn-ok" onClick={onOk}>
+            OK
+          </button>
+        </div>
+      </div>
+
       {item.state === "done" && !hover && <span className="toast-timer" style={{ animationDuration: `${DONE_MS}ms` }} />}
     </div>
   );

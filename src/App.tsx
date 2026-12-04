@@ -1,29 +1,61 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { STORE_CHANGED, findIcon, gitInfo, loadStore, pickFolders, saveStore } from "./api";
 import AddFolderDialog, { type Target } from "./AddFolderDialog";
-import { ackClaude, claudeHooks, sessionsOf, topState, useClaudeSessions } from "./claude";
+import { ackClaude, ago, claudeHooks, CLAUDE_LABEL, inFolder, sessionsOf, topState, useClaudeSessions, type ClaudeSession } from "./claude";
 import ClaudeConnect from "./ClaudeConnect";
 import DataDialog from "./DataDialog";
 import DockDialog from "./DockDialog";
 import { addFolders } from "./groups";
 import { useUpdate } from "./update";
 import { LayoutDialog } from "./LayoutEditor";
-import { DEFAULT_LAYOUT } from "./layout";
+import { DEFAULT_LAYOUT, focusGroup } from "./layout";
 import GroupConfig from "./GroupConfig";
 import GroupSection, { type View } from "./GroupSection";
-import { IconAlert, IconBriefcase, IconDock, IconDownload, IconFolder, IconFolderPlus, IconHome, IconGrid, IconLayers, IconList, IconPlus, IconLayout, IconPin, IconSearch, IconSparkles, IconX } from "./icons";
+import {
+  IconAlert,
+  IconArrowUp,
+  IconArrowUpRight,
+  IconBriefcase,
+  IconChat,
+  IconCheck,
+  IconChevron,
+  IconCompact,
+  IconDock,
+  IconDownload,
+  IconFolder,
+  IconFolderPlus,
+  IconGrid,
+  IconHome,
+  IconLayers,
+  IconLayout,
+  IconList,
+  IconMinus,
+  IconPin,
+  IconPlay,
+  IconPlus,
+  IconSearch,
+  IconSettings,
+  IconSparkles,
+  IconVolumeOff,
+  IconVolumeOn,
+  IconX,
+} from "./icons";
+import { Mascot, MiniMascot, mascotColor } from "./Mascot";
 import ProjectDetail, { type Tab } from "./ProjectDetail";
 import Tabs from "./Tabs";
 import { launch, launchGroup, rememberMode, savedMode, setMode, startedHidden, type Mode } from "./launch";
 import { navigate } from "./motion";
-import { folderSummary, groupSummary } from "./status";
-import { IconButton, initials } from "./ui";
+import { readNotify, saveNotify } from "./notify";
+import { folderSummary, groupSummary, taskCount } from "./status";
+import { GroupAvatar, IconButton } from "./ui";
 import {
   CATEGORY_LABEL,
   getAutomation,
+  newTask,
   type ActionCfg,
   type Automation,
   type Category,
@@ -37,7 +69,10 @@ import {
 type Filter = "todos" | "pendientes";
 
 type Route =
+  | { kind: "home" }
+  | { kind: "chat" }
   | { kind: "groups" }
+  | { kind: "settings" }
   | { kind: "group"; groupId: string }
   | { kind: "project"; groupId: string; folderId: string; tab?: Tab; task?: string };
 
@@ -46,16 +81,23 @@ interface Pending {
   defaultGroupId?: string;
 }
 
+interface ChatEntry {
+  id: string;
+  user: string;
+  reply: string;
+  groupId?: string;
+  folderId?: string;
+}
+
 const FILTERS: { id: Filter; label: string }[] = [
   { id: "todos", label: "Todos" },
   { id: "pendientes", label: "Con pendientes" },
 ];
 
-/** Qué grupos muestra la lista: todos o los de una categoría. */
 type Section = "all" | Category;
 
 const SECTIONS: { id: Section; label: string; icon: typeof IconLayers }[] = [
-  { id: "all", label: "Todos los grupos", icon: IconLayers },
+  { id: "all", label: "Todos", icon: IconLayers },
   { id: "work", label: CATEGORY_LABEL.work, icon: IconBriefcase },
   { id: "personal", label: CATEGORY_LABEL.personal, icon: IconHome },
 ];
@@ -90,6 +132,10 @@ function groupBranch(group: Group, infos: Record<string, GitInfo>): string {
   return infos[main.path]!.branch + (extra > 0 ? `  +${extra}` : "");
 }
 
+function folderLabel(cwd: string): string {
+  return cwd.split(/[\\/]/).filter(Boolean).pop() ?? cwd;
+}
+
 export default function App() {
   const [store, setStore] = useState<Store>({ groups: [] });
   const [loaded, setLoaded] = useState(false);
@@ -104,7 +150,15 @@ export default function App() {
   const [expanded, setExpanded] = useState<Set<string>>(
     () => new Set(readPref<string[]>(EXPANDED_KEY, [], (r) => JSON.parse(r) as string[])),
   );
-  const [route, setRoute] = useState<Route>({ kind: "groups" });
+  const [route, setRoute] = useState<Route>({ kind: "home" });
+  const [compact, setCompact] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [groupPage, setGroupPage] = useState(0);
+  const [dismissedAlert, setDismissedAlert] = useState<string | null>(null);
+  const [soundOn, setSoundOn] = useState(() => readNotify().sound);
+  const [chatTargetId, setChatTargetId] = useState<string | null>(null);
+  const [chatDraft, setChatDraft] = useState("");
+  const [chatEntries, setChatEntries] = useState<ChatEntry[]>([]);
   const [pending, setPending] = useState<Pending | null>(null);
   const [error, setError] = useState<string | null>(null);
   const claudeSessions = useClaudeSessions();
@@ -114,25 +168,47 @@ export default function App() {
   const [editingDock, setEditingDock] = useState(false);
   const [editingLayout, setEditingLayout] = useState(false);
   const update = useUpdate();
-  /** Si el modo trabajo (el dock) está activo; puede estarlo con la app abierta al lado. */
   const [mode, setModeState] = useState<Mode>(savedMode);
   const changeMode = (next: Mode) => {
     setModeState(next);
     setMode(next).catch((e) => setError(String(e)));
   };
-  const main = useRef<HTMLElement>(null);
+  const main = useRef<HTMLDivElement>(null);
   const listScroll = useRef(0);
-  /** Último proyecto abierto: su ícono y nombre se transforman entre la lista y el detalle. */
   const [morphId, setMorphId] = useState<string | null>(null);
 
   const infosRef = useRef(infos);
   infosRef.current = infos;
   const lastScan = useRef(0);
 
-  /**
-   * Estado de git de los proyectos. Con `onlyNew`, solo de las carpetas que todavía no se conocen: guardar una tarea
-   * o una nota no cambia git, y consultar todo lanzaba un proceso por proyecto en cada edición.
-   */
+  const hasModal = !!(pending || editingLayout || editingData || editingDock || connecting);
+
+  // Ajusta el tamaño de la ventana flotante según la vista actual.
+  useEffect(() => {
+    let w = 600;
+    let h = 244;
+    if (hasModal) {
+      w = editingLayout ? 780 : 640;
+      h = 580;
+    } else if (compact) {
+      w = 340;
+      h = 84;
+    } else if (route.kind === "home") {
+      w = 600;
+      h = 244;
+    } else if (route.kind === "chat") {
+      w = 600;
+      h = 340;
+    } else if (route.kind === "project" || route.kind === "group") {
+      w = 840;
+      h = 600;
+    } else {
+      w = 740;
+      h = 540;
+    }
+    getCurrentWindow().setSize(new LogicalSize(w, h)).catch(() => {});
+  }, [compact, route.kind, hasModal, editingLayout]);
+
   const refresh = useCallback(async (s: Store, onlyNew = false) => {
     const paths = s.groups.flatMap((g) => g.folders.map((f) => f.path)).filter((p) => !onlyNew || !(p in infosRef.current));
     if (paths.length === 0) return;
@@ -142,11 +218,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    // Al iniciar con Windows, la app completa espera en la bandeja; el modo trabajo sí aparece.
-    const mode = savedMode();
+    const m = savedMode();
     startedHidden()
       .catch(() => false)
-      .then((hidden) => (hidden && mode === "full" ? undefined : setMode(mode)))
+      .then((hidden) => (hidden && m === "full" ? undefined : setMode(m)))
       .catch((e) => setError(String(e)));
   }, []);
 
@@ -154,7 +229,6 @@ export default function App() {
     claudeHooks().then((s) => setClaudeConnected(s.installed), () => setClaudeConnected(false));
   }, []);
 
-  // El ícono de la bandeja cambia de modo desde Rust; acá solo se recuerda.
   useEffect(() => {
     const un = listen<Mode>("codehub-mode", (e) => {
       rememberMode(e.payload);
@@ -165,14 +239,11 @@ export default function App() {
     };
   }, []);
 
-  // El dock pide mostrar la configuración de un grupo al volver a la app.
   useEffect(() => {
     const un = listen<string>("codehub-configure", (e) => showGroupConfigRef.current(e.payload));
-    // El dock pide mostrar las tareas de un proyecto (y abrir una).
     const unTasks = listen<{ groupId: string; folderId: string; taskId?: string; tab?: Tab }>("codehub-open-tasks", (e) =>
       showProjectRef.current(e.payload.groupId, e.payload.folderId, e.payload.tab ?? "tasks", e.payload.taskId),
     );
-    // El dock guardó algo (por ejemplo, agregó proyectos): se recarga.
     const unAdd = listen<string>(STORE_CHANGED, (e) => e.payload !== "main" && reloadRef.current());
     return () => {
       un.then((off) => off());
@@ -198,13 +269,11 @@ export default function App() {
   }, [reload]);
 
   useEffect(() => {
-    // Al volver a la app se pone al día git (lo que cambió mientras tanto), pero no más de una vez cada 15 s.
     const onFocus = () => Date.now() - lastScan.current > 15_000 && refresh(store);
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, [store, refresh]);
 
-  // Avisos que llegan desde segundo plano (por ejemplo, un puerto que no se detectó).
   useEffect(() => {
     const un = listen<string>("codehub-notice", (e) => setError(e.payload));
     return () => {
@@ -212,7 +281,6 @@ export default function App() {
     };
   }, []);
 
-  // Busca el favicon de cada proyecto una sola vez.
   useEffect(() => {
     const missing = store.groups.flatMap((g) => g.folders.map((f) => f.path)).filter((p) => !(p in icons));
     if (missing.length === 0) return;
@@ -227,15 +295,14 @@ export default function App() {
     refresh(next, true);
   };
 
-  const setExpandedSaved = (update: (prev: Set<string>) => Set<string>) =>
+  const setExpandedSaved = (updateFn: (prev: Set<string>) => Set<string>) =>
     setExpanded((prev) => {
-      const next = update(prev);
+      const next = updateFn(prev);
       writePref(EXPANDED_KEY, JSON.stringify([...next]));
       return next;
     });
 
   const toggleGroup = (id: string) => {
-    // Al desplegar un grupo se ve lo que Claude terminó en él.
     const g = store.groups.find((x) => x.id === id);
     if (g && !expanded.has(id)) ackClaude(sessionsOf(g, claudeSessions));
     setExpandedSaved((prev) => {
@@ -251,8 +318,8 @@ export default function App() {
   };
 
   const showProject = (groupId: string, folderId: string, tab?: Tab, task?: string) => {
+    setCompact(false);
     listScroll.current = main.current?.scrollTop ?? 0;
-    // Se marca antes de capturar la transición, para que solo ese proyecto se transforme.
     flushSync(() => setMorphId(folderId));
     navigate(() => setRoute({ kind: "project", groupId, folderId, tab, task }), "forward", () => main.current?.scrollTo(0, 0));
   };
@@ -260,31 +327,37 @@ export default function App() {
   showProjectRef.current = showProject;
 
   const showGroupConfig = (groupId: string) => {
+    setCompact(false);
     listScroll.current = main.current?.scrollTop ?? 0;
     navigate(() => setRoute({ kind: "group", groupId }), "forward", () => main.current?.scrollTo(0, 0));
   };
-
   const showGroupConfigRef = useRef(showGroupConfig);
   showGroupConfigRef.current = showGroupConfig;
 
-  const showGroups = () =>
+  const showGroups = () => {
+    setCompact(false);
     navigate(() => setRoute({ kind: "groups" }), "back", () => main.current?.scrollTo(0, listScroll.current));
+  };
+
+  const goTopRoute = (kind: "home" | "chat" | "settings") => {
+    setCompact(false);
+    setRoute({ kind });
+  };
 
   const startAdd = async (defaultGroupId?: string) => {
+    setCompact(false);
     const paths = await pickFolders();
     if (paths.length > 0) setPending({ paths, defaultGroupId });
   };
 
   const confirmAdd = (target: Target, paths: string[]) => {
-    // Un grupo creado mientras se mira una categoría queda en esa categoría.
     const { store: next, touched } = addFolders(store, target, paths, section === "all" ? undefined : section);
     commit(next);
-    // Se despliega el grupo para que se vean los proyectos recién agregados.
     setExpandedSaved((prev) => new Set([...prev, ...touched]));
+    if (touched[0]) setSelectedId(touched[0]);
     setPending(null);
   };
 
-  // La automatización no cambia el estado de git, así que se guarda sin volver a consultarlo.
   const updateAutomation = (groupId: string, automation: Automation) => {
     const next = { ...store, groups: store.groups.map((g) => (g.id === groupId ? { ...g, automation } : g)) };
     setStore(next);
@@ -311,18 +384,9 @@ export default function App() {
 
   const changeSection = (s: Section) => {
     writePref(SECTION_KEY, s);
-    if (route.kind === "groups") {
-      setSection(s);
-      return;
-    }
-    // Ruta y sección cambian juntas, para que la transición muestre directamente la lista filtrada.
-    navigate(() => {
-      setRoute({ kind: "groups" });
-      setSection(s);
-    }, "back", () => main.current?.scrollTo(0, 0));
+    setSection(s);
   };
 
-  // Igual que la automatización: las tareas y las notas no tocan git.
   const updateFolder = (groupId: string, folderId: string, patch: Partial<Folder>) => {
     const next = {
       ...store,
@@ -334,10 +398,6 @@ export default function App() {
     saveStore(next);
   };
 
-  /**
-   * Abre solo un proyecto (sus acciones activas) o el grupo completo: las acciones activas de todos los proyectos,
-   * más las del grupo y el chat de Claude Code.
-   */
   const openGroup = async (group: Group, onlyFolderId?: string) => {
     if (!onlyFolderId) return setError(await launchGroup(group, store.layout));
     const own = getAutomation(group).actions.filter((x) => x.enabled && x.folderId === onlyFolderId);
@@ -361,7 +421,6 @@ export default function App() {
         if (g.id !== group.id) return g;
         const a = getAutomation(g);
         const folders = g.folders.filter((f) => f.id !== folder.id);
-        // Las acciones del grupo que corrían en esa carpeta pasan a la primera que quede.
         const groupActions = (a.groupActions ?? []).flatMap((x) =>
           x.folderId !== folder.id ? [x] : folders[0] ? [{ ...x, folderId: folders[0].id }] : [],
         );
@@ -382,8 +441,21 @@ export default function App() {
       cancelLabel: "Cancelar",
     });
     if (!ok) return;
-    if (route.kind !== "groups") showGroups();
+    if (route.kind !== "groups" && route.kind !== "home") showGroups();
     commit({ ...store, groups: store.groups.filter((g) => g.id !== group.id) });
+  };
+
+  const toggleSound = () => {
+    const prefs = readNotify();
+    const next = { ...prefs, sound: !prefs.sound };
+    saveNotify(next);
+    setSoundOn(next.sound);
+  };
+
+  const dragWindow = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest("button, input, textarea, select, a")) return;
+    getCurrentWindow().startDragging().catch(() => {});
   };
 
   const q = query.trim().toLowerCase();
@@ -391,7 +463,7 @@ export default function App() {
     () =>
       store.groups.filter((g) => {
         if (section !== "all" && g.category !== section) return false;
-        if (q &&!g.name.toLowerCase().includes(q) && !g.folders.some((f) => f.name.toLowerCase().includes(q))) return false;
+        if (q && !g.name.toLowerCase().includes(q) && !g.folders.some((f) => f.name.toLowerCase().includes(q))) return false;
         if (filter === "pendientes") return ["warn", "info"].includes(groupSummary(g, infos).tone);
         return true;
       }),
@@ -408,231 +480,773 @@ export default function App() {
       : null;
   const configGroup = route.kind === "group" ? store.groups.find((g) => g.id === route.groupId) : undefined;
 
-  const groupTile = (g: Group) => {
+  const groupTile = (g: Group, idx?: number) => {
     const icon = g.folders.map((f) => icons[f.path]).find(Boolean);
-    return <span className="tile">{icon ? <img src={icon} alt="" /> : initials(g.name)}</span>;
+    return (
+      <span className="tile">
+        <GroupAvatar group={g} icon={icon} index={idx} size={26} />
+      </span>
+    );
   };
 
-  return (
-    <div className="shell">
-      <nav className="sidebar" aria-label="Secciones">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinecap="round" strokeLinejoin="round">
-              <path d="m8 7-5 5 5 5M16 7l5 5-5 5" />
-            </svg>
-          </span>
-          CodeHub
-        </div>
-        {SECTIONS.map((s, i) => {
-          const Icon = s.icon;
-          const active = section === s.id;
-          const count = s.id === "all" ? store.groups.length : store.groups.filter((g) => g.category === s.id).length;
-          return (
-            <Fragment key={s.id}>
-              {i === 1 && <div className="nav-label">Categorías</div>}
-              <button
-                className={active ? "nav-item active" : "nav-item"}
-                aria-current={active ? "page" : undefined}
-                onClick={() => changeSection(s.id)}
-              >
-                <Icon size={16} />
-                {s.label}
-                <span className="nav-count">{count}</span>
-              </button>
-            </Fragment>
-          );
-        })}
-        {update.info && (
-          <div className="update-card" role="status">
-            <span className="update-title">
-              <IconDownload size={15} />
-              Versión {update.info.version} disponible
+  // Estado global de Claude Code
+  const globalClaude = topState(claudeSessions);
+  const latestAttentionSession = useMemo(() => {
+    const candidates = claudeSessions.filter((s) => s.state === "waiting" || s.state === "done");
+    candidates.sort((a, b) => (a.state === "waiting" ? 0 : 1) - (b.state === "waiting" ? 0 : 1) || b.at - a.at);
+    return candidates[0] ?? null;
+  }, [claudeSessions]);
+
+  const alertKey = latestAttentionSession ? `${latestAttentionSession.id}:${latestAttentionSession.state}:${latestAttentionSession.at}` : null;
+  const showAlertHero = route.kind === "home" && !!latestAttentionSession && alertKey !== dismissedAlert;
+
+  // Grupo activo en la tarjeta principal de Inicio
+  const activeGroup = useMemo(() => {
+    if (selectedId) {
+      const found = store.groups.find((g) => g.id === selectedId);
+      if (found) return found;
+    }
+    const claudeGroup = store.groups.find((g) => topState(sessionsOf(g, claudeSessions)) !== null);
+    return claudeGroup ?? store.groups[0] ?? null;
+  }, [store.groups, selectedId, claudeSessions]);
+
+  const activeGroupClaude = activeGroup ? topState(sessionsOf(activeGroup, claudeSessions)) : null;
+  const activeGroupSummary = activeGroup ? groupSummary(activeGroup, infos) : null;
+  const activeGroupTasks = activeGroup ? taskCount(activeGroup.folders) : { todo: 0, doing: 0 };
+
+  const totalPages = Math.max(1, Math.ceil(store.groups.length / 4));
+  const safePage = Math.min(groupPage, totalPages - 1);
+  const pagedGroups = store.groups.slice(safePage * 4, safePage * 4 + 4);
+
+  const chatGroup = store.groups.find((g) => g.id === chatTargetId) ?? activeGroup ?? store.groups[0] ?? null;
+
+  const submitChat = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = chatDraft.trim();
+    if (!text) return;
+    setChatDraft("");
+    const targetGroup = chatGroup;
+    const targetFolder = targetGroup?.folders[0];
+
+    if (!targetGroup || !targetFolder) {
+      setChatEntries((prev) => [...prev, { id: crypto.randomUUID(), user: text, reply: "Agregá un proyecto primero para anotar tareas o abrir sesiones." }]);
+      return;
+    }
+
+    if (text.toLowerCase().startsWith("/abrir")) {
+      setChatEntries((prev) => [
+        ...prev,
+        { id: crypto.randomUUID(), user: text, reply: `Abriendo el espacio de trabajo de «${targetGroup.name}»…`, groupId: targetGroup.id },
+      ]);
+      await openGroup(targetGroup);
+      return;
+    }
+
+    updateFolder(targetGroup.id, targetFolder.id, { tasks: [...(targetFolder.tasks ?? []), newTask(text)] });
+    setChatEntries((prev) => [
+      ...prev,
+      {
+        id: crypto.randomUUID(),
+        user: text,
+        reply: `Tarea agregada en ${targetFolder.name} (${targetGroup.name}).`,
+        groupId: targetGroup.id,
+        folderId: targetFolder.id,
+      },
+    ]);
+  };
+
+  const handleAlertPrimary = async (s: ClaudeSession) => {
+    const group = store.groups.find((g) => g.folders.some((f) => inFolder(s, f)));
+    if (s.state === "done") ackClaude([s]);
+    if (alertKey) setDismissedAlert(alertKey);
+    if (group) {
+      const brought = await focusGroup(group, store.layout).catch(() => false);
+      if (!brought) await openGroup(group);
+    }
+  };
+
+  const handleAlertOk = (s: ClaudeSession) => {
+    if (s.state === "done") ackClaude([s]);
+    if (alertKey) setDismissedAlert(alertKey);
+  };
+
+  // ---------- MODO COMPACTO (Imagen 4) ----------
+  if (compact && !hasModal) {
+    const compactStatus =
+      globalClaude === "waiting"
+        ? "Claude espera"
+        : globalClaude === "done"
+          ? "Claude terminó"
+          : globalClaude === "working"
+            ? "Claude trabajando"
+            : store.groups.length === 0
+              ? "Sin proyectos"
+              : `${store.groups.length} ${store.groups.length === 1 ? "grupo" : "grupos"}`;
+
+    return (
+      <div className="island-viewport">
+        <div className="island compact" onMouseDown={dragWindow}>
+          <button
+            type="button"
+            className="compact-left"
+            title="Expandir CodeHub"
+            onClick={() => {
+              setCompact(false);
+              setRoute({ kind: "home" });
+            }}
+          >
+            <Mascot size={46} mood={globalClaude ?? "normal"} badge={globalClaude} />
+            <span className="compact-meta">
+              <span className="compact-title">CodeHub</span>
+              <span className="compact-sub">{compactStatus}</span>
             </span>
-            {update.info.notes && <p className="update-notes">{update.info.notes}</p>}
-            {update.error && <p className="update-error">{update.error}</p>}
-            {update.installing ? (
-              <div className="update-progress" aria-label="Descargando la actualización">
-                <span style={{ width: `${Math.round((update.progress ?? 0.15) * 100)}%` }} className={update.progress === null ? "indeterminate" : undefined} />
+          </button>
+
+          <div className="compact-grid" aria-label="Accesos rápidos de grupos">
+            {store.groups.slice(0, 4).map((g, idx) => (
+              <button
+                key={g.id}
+                type="button"
+                className="compact-mini-btn"
+                title={`${g.name}: clic para ver`}
+                onClick={() => {
+                  setSelectedId(g.id);
+                  setCompact(false);
+                  setRoute({ kind: "home" });
+                }}
+              >
+                <MiniMascot color={mascotColor(g.id, idx)} size={22} />
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const stageClass = [
+    "island-stage",
+    route.kind === "home" && !showAlertHero && store.groups.length > 0 && "split",
+    showAlertHero && (latestAttentionSession?.state === "waiting" ? "glow-waiting" : "glow-done"),
+    route.kind === "chat" && "glow-chat",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  return (
+    <div className="island-viewport">
+      <div className="island">
+        {/* Barra superior flotante (Imágenes 1, 2, 3, 5) */}
+        <header className="island-bar" onMouseDown={dragWindow}>
+          <div className="island-bar-group">
+            <button
+              type="button"
+              className={route.kind === "home" || route.kind === "groups" || route.kind === "group" || route.kind === "project" ? "island-nav-btn active icon-only" : "island-nav-btn icon-only"}
+              aria-label="Inicio"
+              title="Inicio"
+              onClick={() => goTopRoute("home")}
+            >
+              <IconHome size={15} />
+            </button>
+            <button
+              type="button"
+              className={route.kind === "chat" ? "island-nav-btn active icon-only" : "island-nav-btn icon-only"}
+              aria-label="Actividad y notas rápidas"
+              title="Actividad y notas rápidas"
+              onClick={() => goTopRoute("chat")}
+            >
+              <IconChat size={15} />
+              {globalClaude && <span className={`island-nav-badge ${globalClaude}`} aria-hidden="true" />}
+            </button>
+            <button
+              type="button"
+              className="island-nav-btn icon-only"
+              aria-label="Agregar proyecto"
+              title="Agregar proyecto"
+              onClick={() => startAdd()}
+            >
+              <IconPlus size={16} />
+            </button>
+          </div>
+
+          <div className="island-bar-group">
+            <button
+              type="button"
+              className="island-nav-btn icon-only"
+              aria-label="Vista compacta"
+              title="Vista compacta"
+              onClick={() => setCompact(true)}
+            >
+              <IconCompact size={15} />
+            </button>
+            <button
+              type="button"
+              className={[
+                "island-nav-btn icon-only",
+                route.kind === "settings" && "active",
+                update.info && "update-dot",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+              aria-label="Ajustes"
+              title="Ajustes"
+              onClick={() => goTopRoute("settings")}
+            >
+              <IconSettings size={15} />
+            </button>
+            <button
+              type="button"
+              className={soundOn ? "island-nav-btn icon-only" : "island-nav-btn icon-only muted"}
+              aria-label={soundOn ? "Silenciar avisos" : "Activar sonido de avisos"}
+              title={soundOn ? "Sonido activado" : "Sonido silenciado"}
+              onClick={toggleSound}
+            >
+              {soundOn ? <IconVolumeOn size={15} /> : <IconVolumeOff size={15} />}
+            </button>
+            <button
+              type="button"
+              className="island-nav-btn icon-only"
+              aria-label="Ocultar en la bandeja"
+              title="Ocultar en la bandeja"
+              onClick={() => getCurrentWindow().hide().catch(() => {})}
+            >
+              <IconMinus size={15} />
+            </button>
+          </div>
+        </header>
+
+        <div className={stageClass}>
+          {error && (
+            <div className="notice" role="alert" style={{ margin: "10px 12px 0" }}>
+              <IconAlert size={15} />
+              <span className="notice-text">{error}</span>
+              <IconButton label="Cerrar aviso" tip={false} onClick={() => setError(null)}>
+                <IconX size={14} />
+              </IconButton>
+            </div>
+          )}
+
+          {/* ---------- INICIO ---------- */}
+          {route.kind === "home" ? (
+            showAlertHero && latestAttentionSession ? (
+              (() => {
+                const s = latestAttentionSession;
+                const g = store.groups.find((x) => x.folders.some((f) => inFolder(s, f)));
+                const f = g?.folders.find((x) => inFolder(s, x));
+                const name = f?.name ?? g?.name ?? folderLabel(s.cwd);
+                const isWait = s.state === "waiting";
+                return (
+                  <div className="alert-hero">
+                    <Mascot size={66} mood={isWait ? "waiting" : "done"} />
+                    <div className="alert-hero-body">
+                      <div className="alert-status-line">
+                        <span className={isWait ? "dot dot-warn" : "dot dot-ok"} aria-hidden="true" />
+                        <span className="alert-project">{name}</span>
+                        <span className="muted">{isWait ? "Claude necesita tu permiso" : "Claude Code terminó"}</span>
+                      </div>
+                      <div className="alert-cmd">
+                        {isWait ? "Esperando confirmación" : "Ejecutó"} · {f?.path ? folderLabel(f.path) : folderLabel(s.cwd)}
+                      </div>
+                      <div className="alert-cta-row">
+                        <button type="button" className="btn-primary" onClick={() => handleAlertPrimary(s)}>
+                          Abrir proyecto
+                        </button>
+                        <button type="button" className="btn-secondary" onClick={() => handleAlertOk(s)}>
+                          OK
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()
+            ) : loaded && store.groups.length === 0 ? (
+              <div className="welcome-hero">
+                <button type="button" className="welcome-hero-btn" onClick={() => startAdd()}>
+                  <Mascot size={76} mood="waving" glow />
+                  <span className="welcome-hint">Todavía no hay proyectos · Tocá para agregar</span>
+                </button>
               </div>
             ) : (
-              <button className="btn-primary update-btn" onClick={update.install}>Actualizar y reiniciar</button>
-            )}
-          </div>
-        )}
-        <button className="nav-item layout-nav" onClick={() => setEditingLayout(true)}>
-          <IconLayout size={16} />
-          Ventanas
-          {store.layout?.enabled && <span className="dot dot-ok nav-dot" title="Disposición activada" aria-label="Disposición activada" />}
-        </button>
-        <button className="nav-item claude-nav" onClick={() => setConnecting(true)}>
-          <IconSparkles size={16} />
-          Claude Code
-          {claudeConnected !== null && (
-            <span
-              className={claudeConnected ? "dot dot-ok nav-dot" : "dot nav-dot"}
-              title={claudeConnected ? "Avisos conectados" : "Sin conectar"}
-              aria-label={claudeConnected ? "Avisos conectados" : "Sin conectar"}
-            />
-          )}
-        </button>
-        <button className="nav-item" onClick={() => setEditingData(true)}>
-          <IconFolder size={16} />
-          Tus datos
-        </button>
-        <button className="nav-item" onClick={() => setEditingDock(true)}>
-          <IconPin size={16} />
-          Barra de trabajo
-        </button>
-        <button
-          className={mode === "work" ? "nav-item work-mode on" : "nav-item work-mode"}
-          aria-pressed={mode === "work"}
-          title={mode === "work" ? "Apagar el modo trabajo (oculta el dock)" : "Ocultar la app y dejar el dock en el borde"}
-          onClick={() => changeMode(mode === "work" ? "full" : "work")}
-        >
-          <IconDock size={16} />
-          Modo trabajo
-          <span className="nav-switch" aria-hidden="true" />
-        </button>
-      </nav>
+              <div className="home-split">
+                {/* Tarjeta izquierda (Imagen 3) */}
+                <section className={["island-card hero-card", activeGroupClaude && `state-${activeGroupClaude}`].filter(Boolean).join(" ")}>
+                  <Mascot size={56} mood={activeGroupClaude ?? "normal"} />
+                  {activeGroup && (
+                    <div className="hero-info">
+                      <div className="hero-head">
+                        <span
+                          className={
+                            activeGroupSummary?.tone === "warn"
+                              ? "dot dot-warn"
+                              : activeGroupSummary?.tone === "info"
+                                ? "dot"
+                                : "dot dot-ok"
+                          }
+                          aria-hidden="true"
+                        />
+                        <span className="hero-title">{activeGroup.name}</span>
+                        <span className="hero-sub">
+                          {activeGroupClaude ? "Claude Code" : groupBranch(activeGroup, infos) || "workspace"}
+                        </span>
+                        <span className="hero-right">
+                          <span className="hero-count">
+                            {activeGroup.folders.length}/{activeGroup.folders.length}
+                          </span>
+                          <button
+                            type="button"
+                            className="circle-arrow"
+                            aria-label={`Configurar ${activeGroup.name}`}
+                            title="Ver detalle y configuración"
+                            onClick={() => showGroupConfig(activeGroup.id)}
+                          >
+                            <IconArrowUpRight size={12} />
+                          </button>
+                        </span>
+                      </div>
 
-      <main className="main" ref={main}>
-        {error && (
-          <div className="notice" role="alert">
-            <IconAlert size={16} />
-            <span className="notice-text">{error}</span>
-            <IconButton label="Cerrar aviso" tip={false} onClick={() => setError(null)}>
-              <IconX size={15} />
-            </IconButton>
-          </div>
-        )}
+                      <div className="hero-lines">
+                        <div className="hero-line">
+                          <IconCheck size={12} />
+                          <span className="hero-line-text">
+                            {groupBranch(activeGroup, infos) || "sin git"} · {activeGroupSummary?.label ?? "listo"}
+                          </span>
+                        </div>
+                        <div className="hero-line active">
+                          <IconChevron size={12} />
+                          <span className="hero-line-text">
+                            {activeGroupClaude
+                              ? CLAUDE_LABEL[activeGroupClaude]
+                              : activeGroupTasks.todo + activeGroupTasks.doing > 0
+                                ? `${activeGroupTasks.todo + activeGroupTasks.doing} tareas abiertas`
+                                : "Listo para abrir el entorno"}
+                          </span>
+                        </div>
+                      </div>
 
-        {configGroup ? (
-          <GroupConfig
-            key={configGroup.id}
-            group={configGroup}
-            automation={getAutomation(configGroup)}
-            summary={groupSummary(configGroup, infos)}
-            tile={groupTile(configGroup)}
-            onAutomation={(a) => updateAutomation(configGroup.id, a)}
-            onCategory={(c) => setCategory(configGroup.id, c)}
-            general={store.layout}
-            onLayout={(l) => setGroupLayout(configGroup.id, l)}
-            onEditGeneral={() => setEditingLayout(true)}
-            onRunAction={(a) => run(configGroup, [a])}
-            onOpen={() => openGroup(configGroup)}
-            onBack={showGroups}
-            onAddProject={() => startAdd(configGroup.id)}
-            onRemove={() => removeGroup(configGroup)}
-          />
-        ) : current ? (
-          <ProjectDetail
-            // Con otra tarea elegida desde el dock se vuelve a montar, para abrirla.
-            key={`${current.folder.id}:${current.tab ?? ""}:${current.task ?? ""}`}
-            initialTab={current.tab}
-            initialTask={current.task}
-            group={current.group}
-            folder={current.folder}
-            info={infos[current.folder.path]}
-            icon={icons[current.folder.path]}
-            summary={folderSummary(infos[current.folder.path])}
-            automation={getAutomation(current.group)}
-            onAutomation={(a) => updateAutomation(current.group.id, a)}
-            onTasks={(tasks) => updateFolder(current.group.id, current.folder.id, { tasks })}
-            onFolder={(patch) => updateFolder(current.group.id, current.folder.id, patch)}
-            onRunAction={(a) => run(current.group, [a])}
-            onOpen={() => openGroup(current.group, current.folder.id)}
-            onBack={showGroups}
-            onRemove={() => removeFolder(current.group, current.folder)}
-            onError={setError}
-          />
-        ) : (
-          <>
-            <div className="head">
-              <h1>{section === "all" ? "Grupos" : CATEGORY_LABEL[section]}</h1>
-              <div className="head-tools">
-                <div className="search-box">
-                  <IconSearch size={15} />
-                  <label className="sr-only" htmlFor="buscar">Buscar grupo o proyecto</label>
-                  <input id="buscar" className="search" type="text" placeholder="Buscar" value={query} onChange={(e) => setQuery(e.target.value)} />
-                  {query && (
-                    <IconButton label="Limpiar búsqueda" tip={false} className="search-clear" onClick={() => setQuery("")}>
-                      <IconX size={13} />
-                    </IconButton>
+                      <div className="hero-actions">
+                        <button type="button" className="btn-primary sm" onClick={() => openGroup(activeGroup)}>
+                          <IconPlay size={11} />
+                          Abrir
+                        </button>
+                        {activeGroup.folders[0] && (
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            style={{ height: 28, padding: "0 11px", fontSize: 12 }}
+                            onClick={() => showProject(activeGroup.id, activeGroup.folders[0]!.id)}
+                          >
+                            Detalle
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   )}
-                </div>
-                <button className="btn-primary" onClick={() => startAdd()}>
-                  <IconPlus size={15} />
-                  Agregar proyecto
-                </button>
+                </section>
+
+                {/* Tarjeta derecha: grilla 2x2 de grupos (Imagen 3) */}
+                <section className="island-card group-grid-card" aria-label="Grupos">
+                  <div className="group-pills">
+                    {pagedGroups.map((g, i) => {
+                      const idx = safePage * 4 + i;
+                      const icon = g.folders.map((f) => icons[f.path]).find(Boolean);
+                      const isSelected = activeGroup?.id === g.id;
+                      return (
+                        <button
+                          key={g.id}
+                          type="button"
+                          className={isSelected ? "group-pill active" : "group-pill"}
+                          title={`${g.name} · Doble clic para abrir`}
+                          onClick={() => setSelectedId(g.id)}
+                          onDoubleClick={() => openGroup(g)}
+                        >
+                          <GroupAvatar group={g} icon={icon} index={idx} size={22} />
+                          <span className="group-pill-name">{g.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="group-grid-foot">
+                    <button type="button" className="pill-link" onClick={showGroups}>
+                      Todos ({store.groups.length})
+                      <IconArrowUpRight size={11} />
+                    </button>
+                    {totalPages > 1 && (
+                      <div style={{ display: "flex", gap: 4 }}>
+                        <button
+                          type="button"
+                          className="pill-link"
+                          disabled={safePage === 0}
+                          onClick={() => setGroupPage((p) => Math.max(0, p - 1))}
+                        >
+                          ‹
+                        </button>
+                        <button
+                          type="button"
+                          className="pill-link"
+                          disabled={safePage >= totalPages - 1}
+                          onClick={() => setGroupPage((p) => Math.min(totalPages - 1, p + 1))}
+                        >
+                          ›
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </section>
+              </div>
+            )
+          ) : route.kind === "chat" ? (
+            /* ---------- ACTIVIDAD / NOTAS RÁPIDAS (Imagen 5) ---------- */
+            <div className="chat-stage">
+              <div className="chat-chips" aria-label="Contexto del grupo">
+                {store.groups.slice(0, 5).map((g, i) => {
+                  const icon = g.folders.map((f) => icons[f.path]).find(Boolean);
+                  const active = chatGroup?.id === g.id;
+                  return (
+                    <button
+                      key={g.id}
+                      type="button"
+                      className={active ? "chat-chip active" : "chat-chip"}
+                      onClick={() => setChatTargetId(g.id)}
+                    >
+                      <GroupAvatar group={g} icon={icon} index={i} size={16} />
+                      {g.name}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="chat-feed">
+                {claudeSessions.length === 0 && chatEntries.length === 0 && (
+                  <div className="chat-bubble-bot">
+                    <span>
+                      {chatGroup
+                        ? `Listo en «${chatGroup.name}». Escribí una tarea rápida abajo o usá /abrir para lanzar tu entorno.`
+                        : "Agregá un proyecto para empezar a registrar tareas y seguir sesiones de Claude Code."}
+                    </span>
+                  </div>
+                )}
+
+                {claudeSessions.map((s) => {
+                  const g = store.groups.find((x) => x.folders.some((f) => inFolder(s, f)));
+                  const f = g?.folders.find((x) => inFolder(s, x));
+                  return (
+                    <div key={s.id} className="chat-session-row">
+                      <span className={`claude-mark ${s.state}`} aria-hidden="true">
+                        {s.state === "waiting" ? "!" : s.state === "done" ? <IconCheck size={9} strokeWidth={3.5} /> : null}
+                      </span>
+                      <div className="chat-session-main">
+                        <span className="chat-session-title">
+                          {f?.name ?? g?.name ?? folderLabel(s.cwd)} · {CLAUDE_LABEL[s.state]}
+                        </span>
+                        <span className="chat-session-sub">
+                          {g ? `${g.name} · ` : ""}
+                          {ago(s.at)}
+                        </span>
+                      </div>
+                      {g && (
+                        <button type="button" className="btn-secondary" style={{ height: 26, fontSize: 11.5 }} onClick={() => handleAlertPrimary(s)}>
+                          Ir
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {chatEntries.map((entry) => (
+                  <div key={entry.id} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                    <div className="chat-bubble-user">{entry.user}</div>
+                    <div className="chat-bubble-bot">
+                      <span>{entry.reply}</span>
+                      {entry.groupId && entry.folderId && (
+                        <button
+                          type="button"
+                          className="link inline"
+                          style={{ alignSelf: "flex-start", fontSize: 12 }}
+                          onClick={() => showProject(entry.groupId!, entry.folderId!, "tasks")}
+                        >
+                          Ver en tablero →
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="chat-composer">
+                <Mascot size={46} mood="happy" />
+                <form className="chat-pill-form" onSubmit={submitChat}>
+                  <input
+                    type="text"
+                    placeholder={chatGroup ? `Nueva tarea en ${chatGroup.name}… (o /abrir)` : "Escribí una tarea…"}
+                    value={chatDraft}
+                    onChange={(e) => setChatDraft(e.target.value)}
+                  />
+                  <button type="submit" className="chat-send" disabled={!chatDraft.trim()} aria-label="Enviar">
+                    <IconArrowUp size={15} strokeWidth={2.5} />
+                  </button>
+                </form>
               </div>
             </div>
+          ) : (
+            /* ---------- VISTAS EXPANDIDAS ---------- */
+            <main className="island-scroll main" ref={main}>
+              {route.kind === "settings" ? (
+                <div className="panel">
+                  <div className="head">
+                    <h1>Ajustes</h1>
+                    <button type="button" className="btn-secondary" onClick={() => goTopRoute("home")}>
+                      Volver a inicio
+                    </button>
+                  </div>
 
-            <Tabs items={FILTERS} value={filter} onChange={setFilter} label="Filtro">
-              <div className="view-toggle" role="group" aria-label="Ver proyectos como">
-                {(["list", "cards"] as const).map((v) => (
-                  <button
-                    key={v}
-                    className={view === v ? "seg-btn active" : "seg-btn"}
-                    aria-pressed={view === v}
-                    aria-label={v === "list" ? "Lista" : "Tarjetas"}
-                    data-tip={v === "list" ? "Lista" : "Tarjetas"}
-                    onClick={() => changeView(v)}
-                  >
-                    {v === "list" ? <IconList /> : <IconGrid />}
-                  </button>
-                ))}
-              </div>
-            </Tabs>
+                  {update.info && (
+                    <div className="update-card" role="status">
+                      <span className="update-title">
+                        <IconDownload size={15} />
+                        Versión {update.info.version} disponible
+                      </span>
+                      {update.info.notes && <p className="update-notes">{update.info.notes}</p>}
+                      {update.error && <p className="update-error">{update.error}</p>}
+                      {update.installing ? (
+                        <div className="update-progress" aria-label="Descargando la actualización">
+                          <span
+                            style={{ width: `${Math.round((update.progress ?? 0.15) * 100)}%` }}
+                            className={update.progress === null ? "indeterminate" : undefined}
+                          />
+                        </div>
+                      ) : (
+                        <button className="btn-primary update-btn" onClick={update.install}>
+                          Actualizar y reiniciar
+                        </button>
+                      )}
+                    </div>
+                  )}
 
-            {loaded && store.groups.length === 0 ? (
-              <div className="empty">
-                <span className="empty-icon"><IconFolderPlus size={22} /></span>
-                <h2>Todavía no hay proyectos</h2>
-                <p>Agregá carpetas para agruparlas y abrirlas juntas con su editor, terminales y navegador.</p>
-                <button className="btn-primary" onClick={() => startAdd()}>
-                  <IconPlus size={15} />
-                  Agregar proyecto
-                </button>
-              </div>
-            ) : (
-              <div className="list">
-                {visible.map((g, i) => (
-                  <GroupSection
-                    key={g.id}
-                    group={g}
-                    index={i}
-                    // Al buscar se despliegan todos los grupos que coinciden.
-                    expanded={q !== "" || expanded.has(g.id)}
-                    view={view}
-                    infos={infos}
-                    icons={icons}
-                    summary={groupSummary(g, infos)}
-                    claude={topState(sessionsOf(g, claudeSessions))}
-                    branch={groupBranch(g, infos)}
-                    summarize={folderSummary}
-                    onToggle={() => toggleGroup(g.id)}
-                    onOpen={(fid) => openGroup(g, fid)}
-                    onView={(fid, tab) => showProject(g.id, fid, tab)}
-                    onConfigure={() => showGroupConfig(g.id)}
-                    onAddProject={() => startAdd(g.id)}
-                    onRemove={() => removeGroup(g)}
-                    morphId={morphId}
-                    showCategory={section === "all"}
-                  />
-                ))}
-                {loaded && visible.length === 0 && (
-                  <p className="muted empty-inline">
-                    {section !== "all" && !q && filter === "todos"
-                      ? `Todavía no hay grupos en ${CATEGORY_LABEL[section]}. Elegí la categoría desde la configuración de un grupo.`
-                      : "No hay grupos que coincidan."}
-                  </p>
-                )}
-              </div>
-            )}
-          </>
-        )}
-      </main>
+                  <div className="settings-grid">
+                    <button type="button" className="settings-tile" onClick={() => setEditingLayout(true)}>
+                      <span className="settings-tile-icon">
+                        <IconLayout size={18} />
+                      </span>
+                      <span className="settings-tile-text">
+                        <span className="settings-tile-title">Ventanas</span>
+                        <span className="muted small">
+                          {store.layout?.enabled ? "Disposición activada" : "Disposición automática"}
+                        </span>
+                      </span>
+                    </button>
+
+                    <button type="button" className="settings-tile" onClick={() => setConnecting(true)}>
+                      <span className="settings-tile-icon">
+                        <IconSparkles size={18} />
+                      </span>
+                      <span className="settings-tile-text">
+                        <span className="settings-tile-title">Claude Code</span>
+                        <span className="muted small">
+                          {claudeConnected ? "Avisos conectados" : "Sin conectar"}
+                        </span>
+                      </span>
+                    </button>
+
+                    <button type="button" className="settings-tile" onClick={() => setEditingData(true)}>
+                      <span className="settings-tile-icon">
+                        <IconFolder size={18} />
+                      </span>
+                      <span className="settings-tile-text">
+                        <span className="settings-tile-title">Tus datos</span>
+                        <span className="muted small">Carpeta local y copias</span>
+                      </span>
+                    </button>
+
+                    <button type="button" className="settings-tile" onClick={() => setEditingDock(true)}>
+                      <span className="settings-tile-icon">
+                        <IconPin size={18} />
+                      </span>
+                      <span className="settings-tile-text">
+                        <span className="settings-tile-title">Barra de trabajo</span>
+                        <span className="muted small">Posición y estilo del dock</span>
+                      </span>
+                    </button>
+                  </div>
+
+                  <div className="setting card">
+                    <span className="setting-icon">
+                      <IconDock size={18} />
+                    </span>
+                    <div className="setting-text">
+                      <span className="setting-title">Modo trabajo (Dock)</span>
+                      <span className="muted small">
+                        Oculta esta isla y deja una barra rápida en el borde de la pantalla.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      className="switch"
+                      aria-checked={mode === "work"}
+                      aria-label="Modo trabajo"
+                      onClick={() => changeMode(mode === "work" ? "full" : "work")}
+                    >
+                      <span className="switch-knob" />
+                    </button>
+                  </div>
+                </div>
+              ) : configGroup ? (
+                <GroupConfig
+                  key={configGroup.id}
+                  group={configGroup}
+                  automation={getAutomation(configGroup)}
+                  summary={groupSummary(configGroup, infos)}
+                  tile={groupTile(configGroup, store.groups.indexOf(configGroup))}
+                  onAutomation={(a) => updateAutomation(configGroup.id, a)}
+                  onCategory={(c) => setCategory(configGroup.id, c)}
+                  general={store.layout}
+                  onLayout={(l) => setGroupLayout(configGroup.id, l)}
+                  onEditGeneral={() => setEditingLayout(true)}
+                  onRunAction={(a) => run(configGroup, [a])}
+                  onOpen={() => openGroup(configGroup)}
+                  onBack={showGroups}
+                  onAddProject={() => startAdd(configGroup.id)}
+                  onRemove={() => removeGroup(configGroup)}
+                />
+              ) : current ? (
+                <ProjectDetail
+                  key={`${current.folder.id}:${current.tab ?? ""}:${current.task ?? ""}`}
+                  initialTab={current.tab}
+                  initialTask={current.task}
+                  group={current.group}
+                  folder={current.folder}
+                  info={infos[current.folder.path]}
+                  icon={icons[current.folder.path]}
+                  summary={folderSummary(infos[current.folder.path])}
+                  automation={getAutomation(current.group)}
+                  onAutomation={(a) => updateAutomation(current.group.id, a)}
+                  onTasks={(tasks) => updateFolder(current.group.id, current.folder.id, { tasks })}
+                  onFolder={(patch) => updateFolder(current.group.id, current.folder.id, patch)}
+                  onRunAction={(a) => run(current.group, [a])}
+                  onOpen={() => openGroup(current.group, current.folder.id)}
+                  onBack={showGroups}
+                  onRemove={() => removeFolder(current.group, current.folder)}
+                  onError={setError}
+                />
+              ) : (
+                <>
+                  <div className="head">
+                    <h1>{section === "all" ? "Grupos" : CATEGORY_LABEL[section]}</h1>
+                    <div className="head-tools">
+                      <div className="search-box">
+                        <IconSearch size={14} />
+                        <label className="sr-only" htmlFor="buscar">Buscar grupo o proyecto</label>
+                        <input
+                          id="buscar"
+                          className="search"
+                          type="text"
+                          placeholder="Buscar"
+                          value={query}
+                          onChange={(e) => setQuery(e.target.value)}
+                        />
+                        {query && (
+                          <IconButton label="Limpiar búsqueda" tip={false} className="search-clear" onClick={() => setQuery("")}>
+                            <IconX size={12} />
+                          </IconButton>
+                        )}
+                      </div>
+                      <button className="btn-primary" onClick={() => startAdd()}>
+                        <IconPlus size={14} />
+                        Agregar proyecto
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="section-pills" role="group" aria-label="Categorías">
+                    {SECTIONS.map((s) => {
+                      const Icon = s.icon;
+                      const active = section === s.id;
+                      const count = s.id === "all" ? store.groups.length : store.groups.filter((g) => g.category === s.id).length;
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          className={active ? "section-pill active" : "section-pill"}
+                          onClick={() => changeSection(s.id)}
+                        >
+                          <Icon size={13} />
+                          {s.label}
+                          <span className="section-pill-count">{count}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <Tabs items={FILTERS} value={filter} onChange={setFilter} label="Filtro">
+                    <div className="view-toggle" role="group" aria-label="Ver proyectos como">
+                      {(["list", "cards"] as const).map((v) => (
+                        <button
+                          key={v}
+                          className={view === v ? "seg-btn active" : "seg-btn"}
+                          aria-pressed={view === v}
+                          aria-label={v === "list" ? "Lista" : "Tarjetas"}
+                          data-tip={v === "list" ? "Lista" : "Tarjetas"}
+                          onClick={() => changeView(v)}
+                        >
+                          {v === "list" ? <IconList /> : <IconGrid />}
+                        </button>
+                      ))}
+                    </div>
+                  </Tabs>
+
+                  {loaded && store.groups.length === 0 ? (
+                    <div className="empty">
+                      <span className="empty-icon">
+                        <IconFolderPlus size={20} />
+                      </span>
+                      <h2>Todavía no hay proyectos</h2>
+                      <p>Agregá carpetas para agruparlas y abrirlas juntas con su editor, terminales y navegador.</p>
+                      <button className="btn-primary" onClick={() => startAdd()}>
+                        <IconPlus size={14} />
+                        Agregar proyecto
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="list">
+                      {visible.map((g, i) => (
+                        <GroupSection
+                          key={g.id}
+                          group={g}
+                          index={i}
+                          expanded={q !== "" || expanded.has(g.id)}
+                          view={view}
+                          infos={infos}
+                          icons={icons}
+                          summary={groupSummary(g, infos)}
+                          claude={topState(sessionsOf(g, claudeSessions))}
+                          branch={groupBranch(g, infos)}
+                          summarize={folderSummary}
+                          onToggle={() => toggleGroup(g.id)}
+                          onOpen={(fid) => openGroup(g, fid)}
+                          onView={(fid, tab) => showProject(g.id, fid, tab)}
+                          onConfigure={() => showGroupConfig(g.id)}
+                          onAddProject={() => startAdd(g.id)}
+                          onRemove={() => removeGroup(g)}
+                          morphId={morphId}
+                          showCategory={section === "all"}
+                        />
+                      ))}
+                      {loaded && visible.length === 0 && (
+                        <p className="muted empty-inline">
+                          {section !== "all" && !q && filter === "todos"
+                            ? `Todavía no hay grupos en ${CATEGORY_LABEL[section]}. Elegí la categoría desde la configuración de un grupo.`
+                            : "No hay grupos que coincidan."}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+            </main>
+          )}
+        </div>
+      </div>
 
       {pending && (
         <AddFolderDialog

@@ -3,7 +3,7 @@ import { IconBranch, IconCheck, IconChevron, IconFolderPlus, IconPlay, IconSetti
 import { vtName } from "./motion";
 import type { Tab } from "./ProjectDetail";
 import { CLAUDE_LABEL, type ClaudeState } from "./claude";
-import { IconButton, ProjectIcon, Status, initials } from "./ui";
+import { IconButton, GroupAvatar, ProjectIcon, Status } from "./ui";
 import { CATEGORY_LABEL, type Folder, type GitInfo, type Group, type Summary } from "./types";
 
 export type View = "list" | "cards";
@@ -72,7 +72,7 @@ export default function GroupSection(p: Props) {
     );
     return p.view === "list" ? (
       <li key={f.id} className="project-row" style={style} onClick={view}>
-        <ProjectIcon folder={f} icon={p.icons[f.path]} morph={morph} />
+        <ProjectIcon folder={f} icon={p.icons[f.path]} morph={morph} index={i} />
         <div className="folder-main">
           {name}
           <div className="mono muted small" title={f.path}>{f.path}</div>
@@ -91,7 +91,7 @@ export default function GroupSection(p: Props) {
     ) : (
       <li key={f.id} className="project-card" style={style} onClick={view}>
         <div className="card-head">
-          <ProjectIcon folder={f} icon={p.icons[f.path]} morph={morph} large />
+          <ProjectIcon folder={f} icon={p.icons[f.path]} morph={morph} large index={i} />
           <div className="folder-main">
             {name}
             <div className="mono muted small" title={f.path}>{f.path}</div>
@@ -120,7 +120,7 @@ export default function GroupSection(p: Props) {
       <div className="group-line">
         <button className="group-toggle" aria-expanded={p.expanded} aria-controls={`${id}-body`} onClick={p.onToggle}>
           <IconChevron className="chevron" />
-          <span className="tile">{icon ? <img src={icon} alt="" /> : initials(group.name)}</span>
+          <span className="tile"><GroupAvatar group={group} icon={icon} index={p.index} size={26} /></span>
           <span className="row-name">
             <span className="row-title">{group.name}</span>
             <span className="muted small row-sub">

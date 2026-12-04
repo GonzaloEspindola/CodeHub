@@ -6,7 +6,8 @@ edition = "2021"
 
 [lib]
 name = "codehub_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Desktop only needs rlib; cdylib hits MinGW's 65535 PE export ordinal limit on Windows GNU.
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

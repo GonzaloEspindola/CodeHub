@@ -17,9 +17,9 @@ html.dock body { user-select: none; }
 
 /* ---------- Pestaña plegada ---------- */
 
-.dock-handle { position: absolute; padding: 0; border: 0; background: rgba(39, 39, 42, .82); color: rgba(255, 255, 255, .9); display: grid; place-items: center; overflow: hidden; box-shadow: 0 4px 14px rgba(0, 0, 0, .3); transition: width var(--base) var(--ease), height var(--base) var(--ease), background-color var(--fast) ease; animation: dock-in var(--slow) var(--ease) both; }
+.dock-handle { position: absolute; padding: 0; border: 0; background: rgba(14, 14, 18, .9); color: rgba(255, 255, 255, .92); display: grid; place-items: center; overflow: hidden; box-shadow: 0 4px 16px rgba(0, 0, 0, .5), 0 0 0 1px rgba(255, 255, 255, .08); transition: width var(--base) var(--ease), height var(--base) var(--ease), background-color var(--fast) ease; animation: dock-in var(--slow) var(--ease) both; }
 .dock-handle .icon { opacity: 0; transition: opacity var(--fast) ease; }
-.dock-handle:hover { background: #3f3f46; }
+.dock-handle:hover { background: #1c1c23; }
 .dock-handle:hover .icon { opacity: 1; }
 .dock-root[data-edge="left"] .dock-handle, .dock-root[data-edge="right"] .dock-handle { top: 50%; translate: 0 -50%; width: 9px; height: 64px; }
 .dock-root[data-edge="left"] .dock-handle { left: 0; border-radius: 0 10px 10px 0; }
@@ -47,7 +47,7 @@ html.dock body { user-select: none; }
 .dock-root[data-edge="top"] .dock-zone { top: 0; left: 50%; translate: -50% 0; }
 .dock-root[data-edge="bottom"] .dock-zone { bottom: 0; left: 50%; translate: -50% 0; }
 
-.dock-rail { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 0 10px; width: var(--bar); max-height: calc(100vh - 2 * var(--gap)); border: 1px solid rgba(255, 255, 255, .07); border-radius: 20px; background: rgba(24, 24, 27, .97); box-shadow: 0 18px 50px -12px rgba(0, 0, 0, .7), 0 2px 8px rgba(0, 0, 0, .4); animation: dock-in 260ms var(--ease) both; }
+.dock-rail { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 0 10px; width: var(--bar); max-height: calc(100vh - 2 * var(--gap)); border: 1px solid rgba(255, 255, 255, .08); border-radius: 22px; background: rgba(8, 8, 11, .97); box-shadow: 0 18px 50px -12px rgba(0, 0, 0, .82), 0 2px 8px rgba(0, 0, 0, .45); animation: dock-in 260ms var(--ease) both; }
 .dock-root[data-edge="top"] .dock-rail, .dock-root[data-edge="bottom"] .dock-rail { flex-direction: row; padding: 0 10px 0 12px; width: auto; height: var(--bar); max-width: calc(100vw - 2 * var(--gap)); max-height: none; }
 .dock-root:not(.bar)[data-phase="closing"] .dock-rail, .dock-root[data-phase="closing"] .dock-panel { animation: dock-out var(--fast) var(--ease-in-out) both; }
 
@@ -55,15 +55,15 @@ html.dock body { user-select: none; }
 .dock-root.bar .dock-zone { padding: 0; translate: none; }
 .dock-root.bar[data-edge="left"] .dock-zone, .dock-root.bar[data-edge="right"] .dock-zone { top: 0; bottom: 0; }
 .dock-root.bar[data-edge="top"] .dock-zone, .dock-root.bar[data-edge="bottom"] .dock-zone { left: 0; right: 0; }
-.dock-root.bar .dock-rail { border: 0; border-radius: 0; background: #18181b; box-shadow: 0 0 16px rgba(0, 0, 0, .35); animation: dock-in var(--slow) var(--ease) both; }
+.dock-root.bar .dock-rail { border: 0; border-radius: 0; background: #08080b; box-shadow: 0 0 16px rgba(0, 0, 0, .45); animation: dock-in var(--slow) var(--ease) both; }
 .dock-root.bar[data-edge="left"] .dock-rail, .dock-root.bar[data-edge="right"] .dock-rail { height: 100%; max-height: none; }
 .dock-root.bar[data-edge="top"] .dock-rail, .dock-root.bar[data-edge="bottom"] .dock-rail { width: 100%; max-width: none; }
-.dock-root.bar[data-edge="left"] .dock-rail { border-right: 1px solid rgba(255, 255, 255, .06); }
-.dock-root.bar[data-edge="right"] .dock-rail { border-left: 1px solid rgba(255, 255, 255, .06); }
-.dock-root.bar[data-edge="top"] .dock-rail { border-bottom: 1px solid rgba(255, 255, 255, .06); }
-.dock-root.bar[data-edge="bottom"] .dock-rail { border-top: 1px solid rgba(255, 255, 255, .06); }
+.dock-root.bar[data-edge="left"] .dock-rail { border-right: 1px solid rgba(255, 255, 255, .07); }
+.dock-root.bar[data-edge="right"] .dock-rail { border-left: 1px solid rgba(255, 255, 255, .07); }
+.dock-root.bar[data-edge="top"] .dock-rail { border-bottom: 1px solid rgba(255, 255, 255, .07); }
+.dock-root.bar[data-edge="bottom"] .dock-rail { border-top: 1px solid rgba(255, 255, 255, .07); }
 
-.brand-mark.rail-brand { width: 36px; height: 36px; flex: none; border-radius: 11px; background: linear-gradient(180deg, #2f2f35, #26262b); color: #e4e4e7; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .06), 0 0 0 1px rgba(255, 255, 255, .06); }
+.rail-brand { width: 38px; height: 34px; flex: none; display: grid; place-items: center; }
 
 /* La lista de grupos se desplaza si no entra (sin barra de desplazamiento visible). */
 .rail-groups { flex: 0 1 auto; min-height: 0; min-width: 0; align-self: stretch; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 4px 0; overflow: auto; scrollbar-width: none; overscroll-behavior: contain; }
@@ -83,15 +83,15 @@ html.dock body { user-select: none; }
 
 .rail-tile, .rail-btn { position: relative; flex: none; padding: 0; border: 0; display: grid; place-items: center; }
 /* Todos con su color: el estado se marca con la pestaña del borde y el fondo, nunca apagando el ícono. */
-.rail-tile { width: var(--tile); height: var(--tile); border-radius: 14px; background: #26262b; color: #e4e4e7; font-size: 14px; font-weight: 600; letter-spacing: -.01em; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05), 0 0 0 1px rgba(255, 255, 255, .04); touch-action: none; transition: transform var(--base) var(--spring), box-shadow var(--base) ease, background-color var(--fast) ease; animation: rise var(--slow) var(--ease) both; animation-delay: calc(60ms + min(var(--i, 0), 14) * 22ms); }
-.rail-tile:hover { background: #2f2f35; transform: scale(1.06); }
+.rail-tile { width: var(--tile); height: var(--tile); border-radius: 15px; background: #121217; color: #e4e4e7; font-size: 14px; font-weight: 600; letter-spacing: -.01em; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05), 0 0 0 1px rgba(255, 255, 255, .06); touch-action: none; transition: transform var(--base) var(--spring), box-shadow var(--base) ease, background-color var(--fast) ease; animation: rise var(--slow) var(--ease) both; animation-delay: calc(60ms + min(var(--i, 0), 14) * 22ms); }
+.rail-tile:hover { background: #1a1a22; transform: scale(1.06); }
 .rail-tile:active { transform: scale(.95); }
 .rail-face { position: relative; z-index: 1; width: 100%; height: 100%; display: grid; place-items: center; border-radius: inherit; }
 .rail-tile img { width: 100%; height: 100%; padding: 10px; object-fit: contain; border-radius: inherit; -webkit-user-drag: none; }
 /* Abierto (con ventanas): un poco más claro y con borde. Al frente: además, apenas elevado. */
-.rail-item.live .rail-tile { background: #303036; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07), 0 0 0 1px rgba(255, 255, 255, .12); }
-.rail-item.live.front .rail-tile { background: #38383f; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), 0 0 0 1px rgba(255, 255, 255, .22), 0 4px 12px rgba(0, 0, 0, .45); }
-.rail-tile.active { box-shadow: 0 0 0 2px #18181b, 0 0 0 4px #f4f4f5 !important; }
+.rail-item.live .rail-tile { background: #181820; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07), 0 0 0 1px rgba(255, 255, 255, .14); }
+.rail-item.live.front .rail-tile { background: #20202a; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), 0 0 0 1px rgba(255, 255, 255, .24), 0 4px 12px rgba(0, 0, 0, .5); }
+.rail-tile.active { box-shadow: 0 0 0 2px #08080b, 0 0 0 4px #ffffff !important; }
 
 /* La pestaña del lado del borde, como en la barra de tareas: punto si está abierto, larga si está al frente o elegido. */
 .rail-item::before { content: ""; position: absolute; z-index: 2; border-radius: 4px; background: #e4e4e7; opacity: 0; transition: width var(--base) var(--spring), height var(--base) var(--spring), opacity var(--fast) ease; }
@@ -153,7 +153,7 @@ html.dock body { user-select: none; }
 
 /* ---------- Panel del grupo (HUD) ---------- */
 
-.dock-panel { position: absolute; width: 304px; max-height: calc(100vh - 2 * var(--gap)); overflow-y: auto; scrollbar-width: thin; display: flex; flex-direction: column; gap: 12px; padding: 14px; border: 1px solid rgba(255, 255, 255, .08); border-radius: 18px; background: var(--surface); box-shadow: 0 24px 60px -12px rgba(0, 0, 0, .7), 0 2px 8px rgba(0, 0, 0, .4); animation: panel-in 200ms var(--ease) both; }
+.dock-panel { position: absolute; width: 304px; max-height: calc(100vh - 2 * var(--gap)); overflow-y: auto; scrollbar-width: thin; display: flex; flex-direction: column; gap: 12px; padding: 14px; border: 1px solid rgba(255, 255, 255, .09); border-radius: 20px; background: #0c0c10; box-shadow: 0 24px 60px -12px rgba(0, 0, 0, .82), 0 2px 8px rgba(0, 0, 0, .45); animation: panel-in 200ms var(--ease) both; }
 .dock-root[data-edge="left"] .dock-panel { left: calc(100% + var(--gap)); }
 .dock-root[data-edge="right"] .dock-panel { right: calc(100% + var(--gap)); }
 .dock-root[data-edge="top"] .dock-panel { top: calc(100% + var(--gap)); max-height: calc(100vh - var(--bar) - 4 * var(--gap)); }
@@ -161,38 +161,38 @@ html.dock body { user-select: none; }
 .dock-root:not(.bar) .dock-panel { margin: 0; }
 
 .dp-head { display: flex; align-items: center; gap: 12px; }
-.tile.dp-tile { width: 40px; height: 40px; background: #26262b; }
+.tile.dp-tile { width: 40px; height: 40px; background: #16161d; }
 .dp-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .dp-name { font-size: 15px; font-weight: 600; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dp-sub { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; }
 .dp-sub .dot { flex: none; }
 .dp-sub .dot.live { background: var(--ok-dot); }
-.dp-kbd { flex: none; align-self: flex-start; padding: 2px 6px; border-radius: 6px; background: #26262b; color: #a1a1aa; font-family: var(--mono); font-size: 10.5px; line-height: 16px; box-shadow: inset 0 -1px 0 rgba(255, 255, 255, .06); }
+.dp-kbd { flex: none; align-self: flex-start; padding: 2px 6px; border-radius: 6px; background: #191920; color: #a1a1aa; font-family: var(--mono); font-size: 10.5px; line-height: 16px; box-shadow: inset 0 -1px 0 rgba(255, 255, 255, .06); }
 
 /* Claude: una sola línea con lo más importante. */
-.dp-claude { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 10px; background: rgba(217, 119, 87, .1); color: #f0a080; font-size: 12px; font-weight: 500; animation: rise var(--base) var(--ease) both; }
+.dp-claude { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 12px; background: rgba(59, 130, 246, .12); color: #93c5fd; font-size: 12px; font-weight: 500; animation: rise var(--base) var(--ease) both; }
 .dp-claude .icon { flex: none; }
 .dp-claude-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dp-claude-when { flex: none; color: var(--muted); font-weight: 400; }
-.dp-claude.waiting { background: rgba(217, 119, 6, .14); color: #fbbf24; }
-.dp-claude.done { background: rgba(22, 163, 74, .13); color: #4ade80; }
+.dp-claude.waiting { background: rgba(251, 191, 36, .14); color: #fbbf24; }
+.dp-claude.done { background: rgba(52, 211, 153, .14); color: #34d399; }
 
 /* Acción principal y elegir proyectos. */
 .dp-main { display: flex; gap: 6px; }
-.btn-primary.dp-open { flex: 1; height: 40px; border-radius: 11px; }
+.btn-primary.dp-open { flex: 1; height: 38px; border-radius: 999px; }
 .btn-primary.dp-open:disabled { cursor: default; }
-.btn-primary.dp-open.done { background: var(--ok-dot); color: #fff; }
-.dp-side { height: 40px; min-width: 40px; flex: none; padding: 0 10px; border: 0; border-radius: 11px; background: #26262b; color: var(--ink-2); display: inline-flex; align-items: center; justify-content: center; gap: 4px; font: inherit; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.dp-side:hover { background: #2f2f35; color: var(--ink); }
-.dp-side[aria-expanded="true"] { background: #3f3f46; color: var(--ink); }
+.btn-primary.dp-open.done { background: var(--ok-dot); color: #09090b; }
+.dp-side { height: 38px; min-width: 38px; flex: none; padding: 0 10px; border: 1px solid rgba(255, 255, 255, .07); border-radius: 999px; background: #17171e; color: var(--ink-2); display: inline-flex; align-items: center; justify-content: center; gap: 4px; font: inherit; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.dp-side:hover { background: #22222c; color: var(--ink); }
+.dp-side[aria-expanded="true"] { background: #2c2c38; color: var(--ink); }
 .dp-side[aria-expanded="true"] .icon { rotate: 180deg; }
 .dp-side.dp-close:hover { color: #f87171; }
 .dp-side.dp-close.confirm { padding: 0 12px; background: rgba(220, 38, 38, .18); color: #f87171; }
 
 /* Accesos rápidos: una grilla de botones con ícono y nombre. */
 .dp-hud { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-.dp-quick { position: relative; height: 58px; padding: 0; border: 0; border-radius: 12px; background: #232327; color: var(--ink-2); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; font: inherit; font-size: 11px; font-weight: 500; animation: rise var(--base) var(--ease) both; animation-delay: calc(30ms + var(--i, 0) * 18ms); }
-.dp-quick:hover:not(:disabled) { background: #2e2e34; color: var(--ink); }
+.dp-quick { position: relative; height: 56px; padding: 0; border: 1px solid rgba(255, 255, 255, .05); border-radius: 13px; background: #15151b; color: var(--ink-2); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; font: inherit; font-size: 11px; font-weight: 500; animation: rise var(--base) var(--ease) both; animation-delay: calc(30ms + var(--i, 0) * 18ms); }
+.dp-quick:hover:not(:disabled) { background: #1e1e26; border-color: rgba(255, 255, 255, .12); color: var(--ink); }
 .dp-quick:active:not(:disabled) { transform: scale(.95); }
 .dp-quick:disabled { opacity: .35; cursor: default; }
 .dp-quick-icon { width: 18px; height: 18px; display: grid; place-items: center; }

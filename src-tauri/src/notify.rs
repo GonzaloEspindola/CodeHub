@@ -8,7 +8,7 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize};
 
 pub const EVENT: &str = "claude-alert";
 /// Ancho de la ventana y margen contra el borde de la pantalla (píxeles lógicos).
-const WIDTH: f64 = 420.0;
+const WIDTH: f64 = 456.0;
 const MARGIN: f64 = 14.0;
 
 #[derive(Clone, Serialize)]
