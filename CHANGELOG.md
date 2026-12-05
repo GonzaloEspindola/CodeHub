@@ -5,6 +5,8 @@ los pasa a la versión nueva y ese texto es el que se ve al actualizar.
 
 ## [Sin publicar]
 
+## [2.0.0] - 2026-12-05
+
 - Barra de trabajo en cualquier borde: izquierda, derecha, arriba o abajo, oculta o fija. Se elige en «Barra de trabajo» (en la app).
 - Los grupos se ordenan arrastrándolos en la barra; el orden es el mismo en la app y en los atajos (Ctrl+Alt+N es el grupo N de la barra: si está abierto lo trae al frente, si no lo abre).
 - Barra más clara: todos los íconos con su color; los abiertos se marcan con una pestaña verde del lado del borde y el que está al frente, con una más larga. Doble clic en uno abierto lo trae al frente.
