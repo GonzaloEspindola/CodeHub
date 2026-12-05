@@ -40,10 +40,10 @@ export interface ClaudeAlert {
 
 export const ALERT_EVENT = "claude-alert";
 
-/** Muestra un aviso de ejemplo con las preferencias actuales. */
+/** Muestra un aviso de ejemplo con las preferencias actuales (en el notch, donde salen ahora). */
 export function testAlert(state: ClaudeAlert["state"], cwd: string): Promise<void> {
   const message = state === "waiting" ? "Claude needs your permission to use Bash" : "";
-  return emitTo("toast", ALERT_EVENT, { id: `test-${state}`, cwd, state, message, test: true } satisfies ClaudeAlert);
+  return emitTo("main", ALERT_EVENT, { id: `test-${state}`, cwd, state, message, test: true } satisfies ClaudeAlert);
 }
 
 /** Los mensajes de Claude Code vienen en inglés; los más comunes se traducen. */

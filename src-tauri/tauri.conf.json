@@ -14,14 +14,15 @@
       {
         "label": "main",
         "title": "CodeHub",
-        "width": 600,
-        "height": 244,
-        "minWidth": 300,
-        "minHeight": 84,
+        "width": 240,
+        "height": 38,
         "visible": false,
         "decorations": false,
         "transparent": true,
         "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
         "dragDropEnabled": false
       },
       {

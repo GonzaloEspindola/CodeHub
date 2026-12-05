@@ -138,7 +138,7 @@ pub(crate) mod win {
         Foundation::{HWND, POINT},
         UI::{
             Accessibility::{SetWinEventHook, HWINEVENTHOOK},
-            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL},
+            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_LBUTTON},
             WindowsAndMessaging::{
                 DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos,
                 ShowWindow, TranslateMessage, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, GWL_EXSTYLE,
@@ -199,6 +199,12 @@ pub(crate) mod win {
         unsafe { GetAsyncKeyState(VK_CONTROL as i32) < 0 }
     }
 
+    /// Si el botón izquierdo del mouse sigue apretado.
+    pub fn left_down() -> bool {
+        // SAFETY: sin punteros.
+        unsafe { GetAsyncKeyState(VK_LBUTTON as i32) < 0 }
+    }
+
     pub fn cursor() -> Option<(i32, i32)> {
         let mut p = POINT { x: 0, y: 0 };
         // SAFETY: puntero a una variable local.
@@ -231,6 +237,9 @@ pub(crate) mod win {
 pub(crate) mod win {
     pub fn listen(_: fn(isize), _: fn(isize)) {}
     pub fn ctrl_down() -> bool {
+        false
+    }
+    pub fn left_down() -> bool {
         false
     }
     pub fn cursor() -> Option<(i32, i32)> {

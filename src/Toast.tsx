@@ -32,7 +32,8 @@ const STATUS: Record<ClaudeAlert["state"], string> = {
  */
 export default function Toast() {
   const [items, setItems] = useState<Item[]>([]);
-  const [bottom, setBottom] = useState(() => readNotify().position === "bottom");
+  // Siempre arriba, donde está el notch.
+  const bottom = false;
   const root = useRef<HTMLDivElement>(null);
   const itemsRef = useRef(items);
   itemsRef.current = items;
@@ -54,7 +55,7 @@ export default function Toast() {
         const front = await invoke<string | null>("front_group").catch(() => null);
         if (front === group.id) return;
       }
-      setBottom(settings.position === "bottom");
+
       const item: Item = { ...e.payload, group, folder, layout: store.layout };
       setItems((list) => [item, ...list.filter((x) => x.id !== item.id)].slice(0, MAX));
       if (settings.sound) invoke("toast_sound", { state: item.state }).catch(() => {});
@@ -115,8 +116,7 @@ function Card({ item, onGo, onOk }: { item: Item; onGo: () => void; onOk: () => 
   const cwdName = item.cwd.split(/[\\/]/).filter(Boolean).pop() ?? item.cwd;
   const project = item.folder?.name ?? item.group?.name ?? cwdName;
   const group = item.group && item.group.name !== project ? item.group.name : null;
-  const message = alertMessage(item.message);
-  const headline = message || (item.state === "done" ? `Listo · ${project}` : `Esperando confirmación · ${project}`);
+  const message = alertMessage(item.message) || (item.state === "done" ? "Listo para revisar" : "Esperando confirmación");
 
   return (
     <div
@@ -128,13 +128,14 @@ function Card({ item, onGo, onOk }: { item: Item; onGo: () => void; onOk: () => 
       <Mascot size={54} mood={item.state} />
 
       <div className="toast-body">
+        {/* Una cosa por línea, así nada se corta: el estado (con su color), el proyecto y lo que pasó. */}
         <div className="toast-project">
           <span className={item.state === "waiting" ? "dot dot-warn" : "dot dot-ok"} aria-hidden="true" />
-          <span className="toast-name">{project}</span>
           <span className="toast-status">{STATUS[item.state]}</span>
-          {group && <span className="toast-group">{group}</span>}
+          {group && <span className="toast-group" title={group}>{group}</span>}
         </div>
-        <div className="toast-headline" title={item.message || headline}>{headline}</div>
+        <div className="toast-headline" title={project}>{project}</div>
+        <div className="toast-msg" title={item.message || message}>{message}</div>
         <div className="toast-actions">
           <button type="button" className="toast-btn-primary" onClick={onGo}>
             Abrir proyecto

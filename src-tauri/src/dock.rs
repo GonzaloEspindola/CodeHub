@@ -69,21 +69,6 @@ pub fn bar() -> bool {
     BAR_STYLE.load(Ordering::SeqCst)
 }
 
-pub fn work() -> bool {
-    WORK.load(Ordering::SeqCst)
-}
-
-/// El borde actual, como lo recibe `set_mode`.
-pub fn edge_name() -> String {
-    match Edge::load() {
-        Edge::Left => "left",
-        Edge::Right => "right",
-        Edge::Top => "top",
-        Edge::Bottom => "bottom",
-    }
-    .to_string()
-}
-
 fn window(app: &AppHandle, label: &str) -> Result<WebviewWindow, String> {
     app.get_webview_window(label).ok_or_else(|| format!("No existe la ventana «{label}»."))
 }
@@ -353,8 +338,21 @@ pub fn dock_cursor(app: AppHandle) -> Option<(f64, f64)> {
 pub fn watch_fullscreen(app: AppHandle) {
     thread::spawn(move || {
         let mut top = true;
+        let mut notch_top = true;
         loop {
             thread::sleep(Duration::from_millis(700));
+            // El notch (la app completa) también: siempre encima, salvo con una app en pantalla completa.
+            if let Some(main) = app.get_webview_window("main") {
+                if main.is_visible().unwrap_or(false) {
+                    if let Ok(Some(monitor)) = main.current_monitor() {
+                        let want = !fullscreen::covers(*monitor.position(), *monitor.size());
+                        if want != notch_top {
+                            notch_top = want;
+                            let _ = main.set_always_on_top(want);
+                        }
+                    }
+                }
+            }
             let Some(dock) = app.get_webview_window("dock") else { continue };
             if !bar() || !dock.is_visible().unwrap_or(false) {
                 top = true;

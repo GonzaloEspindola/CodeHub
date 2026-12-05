@@ -7,8 +7,9 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize};
 
 pub const EVENT: &str = "claude-alert";
-/// Ancho de la ventana y margen contra el borde de la pantalla (píxeles lógicos).
+/// Ancho de la ventana (píxeles lógicos).
 const WIDTH: f64 = 456.0;
+/// Abajo: margen contra el borde de la pantalla (píxeles lógicos). Arriba va pegado al notch, sin margen.
 const MARGIN: f64 = 14.0;
 
 #[derive(Clone, Serialize)]
@@ -22,8 +23,10 @@ pub struct Alert {
     pub message: String,
 }
 
+/// Con el notch a la vista el aviso sale en el notch mismo (arriba, con sus colores); si no, en la ventana de avisos.
 pub fn alert(app: &AppHandle, alert: Alert) {
-    let _ = app.emit_to("toast", EVENT, alert);
+    let notch = app.get_webview_window("main").is_some_and(|m| m.is_visible().unwrap_or(false));
+    let _ = app.emit_to(if notch { "main" } else { "toast" }, EVENT, alert);
 }
 
 /// La ventana de avisos recibe clics pero nunca toma el foco: no te saca de lo que estás escribiendo.
@@ -37,15 +40,22 @@ pub fn start(app: &AppHandle) {
 #[tauri::command]
 pub fn toast_layout(app: AppHandle, height: f64, bottom: bool) -> Result<(), String> {
     let toast = app.get_webview_window("toast").ok_or("No existe la ventana de avisos.")?;
-    let monitor = win::cursor()
-        .and_then(|(x, y)| toast.monitor_from_point(x as f64, y as f64).ok().flatten())
+    // Arriba sale «desde el notch»: en el monitor del notch si está a la vista, pegado al borde superior.
+    let notch = app.get_webview_window("main").filter(|m| !bottom && m.is_visible().unwrap_or(false));
+    let monitor = notch
+        .and_then(|m| m.current_monitor().ok().flatten())
+        .or_else(|| win::cursor().and_then(|(x, y)| toast.monitor_from_point(x as f64, y as f64).ok().flatten()))
         .or_else(|| toast.primary_monitor().ok().flatten())
         .ok_or("No se encontró ningún monitor.")?;
     let scale = monitor.scale_factor();
     let area = monitor.work_area();
     let (w, h, m) = ((WIDTH * scale).round() as i32, (height * scale).ceil() as i32, (MARGIN * scale).round() as i32);
-    let x = area.position.x + (area.size.width as i32 - w) / 2;
-    let y = if bottom { area.position.y + area.size.height as i32 - h - m } else { area.position.y + m };
+    let (x, y) = if bottom {
+        (area.position.x + (area.size.width as i32 - w) / 2, area.position.y + area.size.height as i32 - h - m)
+    } else {
+        let (pos, size) = (monitor.position(), monitor.size());
+        (pos.x + (size.width as i32 - w) / 2, pos.y)
+    };
     toast.set_size(PhysicalSize::new(w as u32, h as u32)).map_err(|e| e.to_string())?;
     toast.set_position(PhysicalPosition::new(x, y)).map_err(|e| e.to_string())?;
     if let Ok(hwnd) = toast.hwnd() {

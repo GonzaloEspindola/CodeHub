@@ -6,7 +6,7 @@ use crate::{dock, update};
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, Wry,
+    AppHandle, Manager, Wry,
 };
 use tauri_plugin_autostart::ManagerExt;
 
@@ -24,31 +24,16 @@ pub fn set_update(app: &AppHandle, version: Option<&str>) {
 /// Con este argumento la abre Windows al iniciar sesión.
 pub const AUTOSTART_ARG: &str = "--autostart";
 
-/// Entra al modo trabajo (oculta la app completa) y le avisa a la app, que es la que lo recuerda.
-fn enter_work(app: &AppHandle) {
-    match dock::set_mode(app.clone(), "work".to_string(), dock::bar(), Some(dock::edge_name()), Some(true)) {
-        Ok(()) => {
-            let _ = app.emit_to("main", "codehub-mode", "work");
-        }
-        Err(e) => log::error!("No se pudo entrar al modo trabajo: {e}"),
-    }
-}
-
-/// Abre la app completa; si el modo trabajo está activo, el dock sigue al lado.
+/// Muestra el notch.
 fn open_app(app: &AppHandle) {
     if let Err(e) = dock::show_app(app.clone()) {
         log::error!("No se pudo abrir CodeHub: {e}");
     }
 }
 
-/// Vuelve a mostrar CodeHub: en modo trabajo, reacomoda el dock (sin tocar la app); si no, abre la app.
+/// Vuelve a mostrar CodeHub (el notch). El modo trabajo con el dock al costado ya no se usa.
 pub fn restore(app: &AppHandle) {
-    if !dock::work() {
-        return open_app(app);
-    }
-    if let Err(e) = dock::set_mode(app.clone(), "work".to_string(), dock::bar(), Some(dock::edge_name()), Some(false)) {
-        log::error!("No se pudo mostrar el dock: {e}");
-    }
+    open_app(app);
 }
 
 fn open_logs(app: &AppHandle) {
@@ -63,7 +48,6 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let version = format!("CodeHub {}{}", app.package_info().version, if cfg!(debug_assertions) { " (desarrollo)" } else { "" });
     let title = MenuItem::with_id(app, "version", &version, false, None::<&str>)?;
     let full = MenuItem::with_id(app, "full", "Abrir CodeHub", true, None::<&str>)?;
-    let work = MenuItem::with_id(app, "work", "Modo trabajo", true, None::<&str>)?;
     let autostart = app.autolaunch().is_enabled().unwrap_or(false);
     let login = CheckMenuItem::with_id(app, "autostart", "Iniciar con Windows", true, autostart, None::<&str>)?;
     let logs = MenuItem::with_id(app, "logs", "Abrir carpeta de logs", true, None::<&str>)?;
@@ -71,7 +55,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     app.manage(UpdateItem(updates.clone()));
     let quit = MenuItem::with_id(app, "quit", "Salir", true, None::<&str>)?;
     let sep = || PredefinedMenuItem::separator(app);
-    let menu = Menu::with_items(app, &[&title, &sep()?, &full, &work, &sep()?, &login, &updates, &logs, &sep()?, &quit])?;
+    let menu = Menu::with_items(app, &[&title, &sep()?, &full, &sep()?, &login, &updates, &logs, &sep()?, &quit])?;
 
     let toggle = login.clone();
     let mut tray = TrayIconBuilder::with_id("codehub")
@@ -80,7 +64,6 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "full" => open_app(app),
-            "work" => enter_work(app),
             "autostart" => {
                 let auto = app.autolaunch();
                 let on = !auto.is_enabled().unwrap_or(false);

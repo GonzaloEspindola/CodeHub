@@ -7,14 +7,17 @@ use std::{
 };
 
 mod actions;
+mod agent;
 mod browser;
 mod claude;
 mod dock;
 mod hotkeys;
 mod layout;
+mod notch;
 mod notify;
 mod secret;
 mod snap;
+mod term;
 mod store;
 mod tray;
 mod update;
@@ -441,6 +444,16 @@ pub fn run() {
             claude::claude_ack,
             claude::claude_hooks,
             claude::claude_connect,
+            agent::claude_agent_info,
+            agent::claude_chat_send,
+            agent::claude_chat_stop,
+            notch::notch_layout,
+            notch::notch_drag,
+            term::term_run,
+            term::term_input,
+            term::term_stop,
+            term::term_resolve,
+            term::git_switch,
             layout::track_windows,
             layout::active_groups,
             layout::focus_group,
@@ -455,6 +468,8 @@ pub fn run() {
             notify::toast_sound
         ])
         .manage(claude::Sessions::default())
+        .manage(agent::Chats::default())
+        .manage(term::Terms::default())
         .setup(|app| {
             log::info!("CodeHub {} iniciado", app.package_info().version);
             claude::listen(app.handle().clone());
@@ -482,6 +497,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 log::info!("CodeHub cerrado");
                 dock::release(app);
+                term::stop_all(app);
             }
         });
 }

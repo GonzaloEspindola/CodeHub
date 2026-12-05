@@ -126,13 +126,6 @@ function NotifyPrefs() {
       {prefs.enabled && (
         <>
           <div className="notify-row">
-            <span>Dónde</span>
-            <div className="segmented" role="group" aria-label="Dónde aparecen">
-              <button type="button" aria-pressed={prefs.position === "top"} onClick={() => set({ position: "top" })}>Arriba</button>
-              <button type="button" aria-pressed={prefs.position === "bottom"} onClick={() => set({ position: "bottom" })}>Abajo</button>
-            </div>
-          </div>
-          <div className="notify-row">
             <span>Con sonido</span>
             <Switch checked={prefs.sound} onChange={(sound) => set({ sound })} label="Con sonido" />
           </div>
