@@ -78,6 +78,31 @@ export function IconButton(p: {
   );
 }
 
+/** Cierra las ventanas de un grupo. Pide un segundo clic: se cierran también sus terminales. */
+export function CloseButton(p: { onClose: () => void; className?: string; label?: string; name: string }) {
+  const [asking, setAsking] = useState(false);
+  useEffect(() => {
+    if (!asking) return;
+    const t = window.setTimeout(() => setAsking(false), 3000);
+    return () => window.clearTimeout(t);
+  }, [asking]);
+  return (
+    <button
+      type="button"
+      className={["close-btn", p.className, asking && "confirm"].filter(Boolean).join(" ")}
+      aria-label={asking ? `Confirmar: cerrar las ventanas de ${p.name}` : `Cerrar las ventanas de ${p.name}`}
+      title="Cerrar las ventanas del grupo"
+      onClick={(e) => {
+        e.stopPropagation();
+        setAsking(!asking);
+        if (asking) p.onClose();
+      }}
+    >
+      {asking ? "¿Cerrar?" : (p.label ?? "Cerrar")}
+    </button>
+  );
+}
+
 /** Interruptor de encendido/apagado. */
 export function Switch(p: { checked: boolean; onChange: (next: boolean) => void; label: string; disabled?: boolean }) {
   return (

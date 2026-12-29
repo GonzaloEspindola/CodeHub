@@ -138,6 +138,11 @@ export interface WindowLayout {
   zones: Partial<Record<WindowRole, number>>;
   /** Dónde quedaron los divisores de la plantilla (fracciones); sin esto, los de siempre. */
   splits?: number[];
+  /**
+   * Columnas (x) y filas (y) con tamaño fijo, en píxeles del monitor; null = se reparte lo que sobra. Siempre queda al
+   * menos una sin fijar por eje.
+   */
+  px?: { x?: (number | null)[]; y?: (number | null)[] };
 }
 
 export const ACTION_LABEL: Record<ActionKind, string> = {

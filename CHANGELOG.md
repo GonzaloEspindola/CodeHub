@@ -5,6 +5,13 @@ los pasa a la versión nueva y ese texto es el que se ve al actualizar.
 
 ## [Sin publicar]
 
+- El notch se une al borde de la pantalla con curvas, también al llevarlo contra un costado.
+- Animaciones: el notch se agranda y se achica con fluidez, las vistas entran del lado del botón que tocaste y los selectores deslizan su fondo.
+- Proyectos abiertos siempre a la vista: el notch plegado es una isla con un ícono por proyecto, del color del proyecto. El anillo muestra su estado; el que está al frente, el que pide permiso y el que tiene el mouse encima se abren y cuentan qué pasa. Un clic lo trae al frente.
+- «Ocio»: un lugar siempre presente en la isla para usar la PC fuera de los proyectos. Minimiza sus ventanas (sin cerrarlas) y muestra qué programa estás usando.
+- Un grupo ya abierto ofrece «Al frente» y «Cerrar» en vez de abrirse de nuevo. Cerrar no toca un navegador que ya tenías abierto de antes.
+- Disposición de ventanas: además de arrastrar, cada columna o fila puede tener un tamaño fijo en píxeles.
+
 ## [2.0.0] - 2026-12-05
 
 - Barra de trabajo en cualquier borde: izquierda, derecha, arriba o abajo, oculta o fija. Se elige en «Barra de trabajo» (en la app).

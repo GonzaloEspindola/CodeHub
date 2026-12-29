@@ -52,12 +52,17 @@ struct Entry {
     hwnd: isize,
     /// Zona propia (la que eligió al vincularla); si no, la de su tipo en la disposición.
     zone: Option<Frac>,
+    /// Ya estaba abierta antes que el grupo (la dirección se abrió como pestaña del navegador de siempre): se trae al
+    /// frente, pero cerrar el grupo no la cierra.
+    shared: bool,
 }
 
 static TRACKED: LazyLock<Mutex<HashMap<String, Vec<Entry>>>> = LazyLock::new(Default::default);
 static ACTIVE: LazyLock<Mutex<Vec<String>>> = LazyLock::new(Default::default);
 /// El grupo de la ventana que está adelante, si es de alguno.
 static FRONT: Mutex<Option<String>> = Mutex::new(None);
+/// El programa de adelante cuando no es de ningún grupo (lo que muestra «Ocio»).
+static FRONT_APP: Mutex<Option<String>> = Mutex::new(None);
 /// El último grupo con el que se trabajó (se abrió, se trajo al frente, se eligió en el dock o tuvo una ventana
 /// adelante): a ese se suman las ventanas que se vinculan con Ctrl.
 static LAST: Mutex<Option<String>> = Mutex::new(None);
@@ -124,6 +129,12 @@ pub(crate) fn area(app: &AppHandle) -> Option<(i32, i32, i32, i32)> {
     Some((a.position.x, a.position.y, a.size.width as i32, a.size.height as i32))
 }
 
+/// Ancho y alto del área donde se acomodan las ventanas, en píxeles físicos (para los tamaños fijos en píxeles).
+#[tauri::command]
+pub fn layout_area(app: AppHandle) -> Option<(i32, i32)> {
+    area(&app).map(|(_, _, w, h)| (w, h))
+}
+
 fn rect(app: &AppHandle, f: Frac) -> Option<(i32, i32, i32, i32)> {
     let (ax, ay, aw, ah) = area(app)?;
     // Bordes redondeados por separado, para que zonas vecinas no dejen huecos de un píxel.
@@ -139,11 +150,11 @@ pub(crate) fn place_in(app: &AppHandle, hwnd: isize, f: Option<Frac>) {
     }
 }
 
-fn record(group: &str, role: Role, hwnd: isize) {
+fn record(group: &str, role: Role, hwnd: isize, shared: bool) {
     if let Ok(mut map) = TRACKED.lock() {
         let list = map.entry(group.to_string()).or_default();
         if !list.iter().any(|e| e.hwnd == hwnd) {
-            list.push(Entry { role, hwnd, zone: None });
+            list.push(Entry { role, hwnd, zone: None, shared });
         }
     }
 }
@@ -161,7 +172,7 @@ pub(crate) fn link(app: &AppHandle, group: &str, hwnd: isize, zone: Frac) {
         let list = map.entry(group.to_string()).or_default();
         match list.iter_mut().find(|e| e.hwnd == hwnd) {
             Some(e) => e.zone = Some(zone),
-            None => list.push(Entry { role: Role::Linked, hwnd, zone: Some(zone) }),
+            None => list.push(Entry { role: Role::Linked, hwnd, zone: Some(zone), shared: false }),
         }
     }
     refresh(app);
@@ -203,7 +214,7 @@ pub fn after_launch(app: AppHandle, group: String, track: Track, zones: Option<Z
                 let Some(role) = role_of_win(&w, &track) else { continue };
                 if done.insert(w.hwnd) {
                     log::info!("Ventana {role:?} del grupo {group}: «{}»", w.title);
-                    record(&group, role, w.hwnd);
+                    record(&group, role, w.hwnd, false);
                     place_in(&app, w.hwnd, zone(&zones, role));
                     refresh(&app);
                 }
@@ -239,7 +250,7 @@ pub fn after_browser(app: AppHandle, group: String, zones: Option<Zones>, before
         });
         if let Some(hwnd) = found {
             log::info!("Ventana del navegador del grupo {group}");
-            record(&group, Role::Browser, hwnd);
+            record(&group, Role::Browser, hwnd, before.contains(&hwnd));
             place_in(&app, hwnd, zone(&zones, Role::Browser));
             refresh(&app);
         }
@@ -276,12 +287,58 @@ fn refresh_front(app: &AppHandle) {
             last.clone_from(&now);
         }
     }
+    let program = if now.is_none() { Some(app_name(&win::exe(fg))) } else { None };
+    set_front(app, now, program);
+}
+
+fn set_front(app: &AppHandle, group: Option<String>, program: Option<String>) {
     if let Ok(mut prev) = FRONT.lock() {
-        if *prev != now {
-            *prev = now.clone();
-            let _ = app.emit("codehub-front", now);
+        if *prev != group {
+            prev.clone_from(&group);
+            let _ = app.emit("codehub-front", group);
         }
     }
+    if let Ok(mut prev) = FRONT_APP.lock() {
+        if *prev != program {
+            prev.clone_from(&program);
+            let _ = app.emit("codehub-front-app", program);
+        }
+    }
+}
+
+/// Nombre para mostrar de un ejecutable: los más comunes con el suyo, el resto con mayúscula y sin «.exe».
+fn app_name(exe: &str) -> String {
+    match exe {
+        "" | "explorer.exe" | "applicationframehost.exe" | "searchhost.exe" | "startmenuexperiencehost.exe" => "Windows".into(),
+        "msedge.exe" => "Edge".into(),
+        "code.exe" => "VS Code".into(),
+        "windowsterminal.exe" => "Terminal".into(),
+        "winword.exe" => "Word".into(),
+        "vlc.exe" => "VLC".into(),
+        _ => {
+            let stem = exe.trim_end_matches(".exe");
+            let mut chars = stem.chars();
+            chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+        }
+    }
+}
+
+#[tauri::command]
+pub fn front_app() -> Option<String> {
+    FRONT_APP.lock().ok().and_then(|f| f.clone())
+}
+
+/// «Ocio»: minimiza las ventanas de todos los grupos para dejar a la vista lo demás. No cierra nada: traer un grupo al
+/// frente las restaura. Un navegador que ya estaba abierto de antes no se toca.
+#[tauri::command]
+pub fn go_leisure(app: AppHandle) {
+    let groups: Vec<String> = TRACKED.lock().map(|m| m.keys().cloned().collect()).unwrap_or_default();
+    let list: Vec<Entry> = groups.iter().flat_map(|g| alive(g)).filter(|e| !e.shared).collect();
+    log::info!("Ocio: se minimizan {} ventanas", list.len());
+    for e in &list {
+        win::minimize(e.hwnd);
+    }
+    set_front(&app, None, None);
 }
 
 /// Sigue qué grupo está al frente y, cada tanto, si se cerraron ventanas (para apagar el indicador de activo).
@@ -316,7 +373,7 @@ pub async fn track_windows(app: AppHandle, groups: Vec<GroupTrack>) -> Vec<Strin
         for w in win::list() {
             for g in &groups {
                 if let Some(role) = role_of_win(&w, &g.track) {
-                    record(&g.id, role, w.hwnd);
+                    record(&g.id, role, w.hwnd, false);
                 }
             }
         }
@@ -365,16 +422,27 @@ pub fn focus_group(app: AppHandle, group: String, zones: Option<Zones>) -> bool 
 /// cuántas se pidió cerrar.
 #[tauri::command]
 pub fn close_group(app: AppHandle, group: String) -> usize {
-    let list = alive(&group);
-    log::info!("Cerrar {group}: {} ventanas", list.len());
+    let (shared, list): (Vec<Entry>, Vec<Entry>) = alive(&group).into_iter().partition(|e| e.shared);
+    log::info!("Cerrar {group}: {} ventanas ({} compartidas quedan abiertas)", list.len(), shared.len());
     for e in &list {
         win::close(e.hwnd);
     }
+    // Las compartidas dejan de ser del grupo. Las demás siguen hasta que se cierren de verdad: si un programa pregunta
+    // por algo sin guardar y se cancela, el grupo sigue abierto.
     if let Ok(mut map) = TRACKED.lock() {
-        map.remove(&group);
+        if let Some(entries) = map.get_mut(&group) {
+            entries.retain(|e| !e.shared);
+        }
     }
     refresh(&app);
-    list.len()
+    let count = list.len();
+    thread::spawn(move || {
+        for _ in 0..20 {
+            thread::sleep(Duration::from_millis(200));
+            refresh(&app);
+        }
+    });
+    count
 }
 
 #[cfg(windows)]
@@ -386,7 +454,8 @@ mod win {
         UI::WindowsAndMessaging::{
             EnumWindows, GetForegroundWindow, GetWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
             IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, GW_OWNER,
-            HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, WM_CLOSE,
+            HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_MINIMIZE, SW_RESTORE,
+            WM_CLOSE,
         },
     };
 
@@ -482,6 +551,16 @@ mod win {
         unsafe { IsWindow(h(hwnd)) != 0 && IsWindowVisible(h(hwnd)) != 0 }
     }
 
+    /// El ejecutable de una ventana, en minúsculas.
+    pub fn exe(hwnd: isize) -> String {
+        exe_of(h(hwnd))
+    }
+
+    pub fn minimize(hwnd: isize) {
+        // SAFETY: operación sobre una ventana viva.
+        unsafe { ShowWindow(h(hwnd), SW_MINIMIZE) };
+    }
+
     pub fn restore(hwnd: isize) {
         // SAFETY: operaciones sobre una ventana viva.
         unsafe {
@@ -566,6 +645,10 @@ mod win {
     pub fn alive(_: isize) -> bool {
         false
     }
+    pub fn exe(_: isize) -> String {
+        String::new()
+    }
+    pub fn minimize(_: isize) {}
     pub fn restore(_: isize) {}
     pub fn place(_: isize, _: (i32, i32, i32, i32)) {}
     pub fn raise(_: isize) {}
@@ -582,6 +665,13 @@ mod tests {
             editors: editors.iter().map(|s| s.to_string()).collect(),
             terminals: terminals.iter().map(|s| s.to_string()).collect(),
         }
+    }
+
+    #[test]
+    fn names_programs() {
+        assert_eq!(app_name("spotify.exe"), "Spotify");
+        assert_eq!(app_name("msedge.exe"), "Edge");
+        assert_eq!(app_name(""), "Windows");
     }
 
     #[test]

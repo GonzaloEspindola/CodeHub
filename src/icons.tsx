@@ -34,6 +34,7 @@ export const IconSettings = make(
   </>,
 );
 
+export const IconCup = make(<path d="M4 9h12v6a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zM16 10.5h1.5a2.75 2.75 0 0 1 0 5.5H16M8 2.5v3M12 2.5v3" />);
 export const IconChevron = make(<path d="M9 18l6-6-6-6" />);
 export const IconArrowLeft = make(<path d="M19 12H5m7 7-7-7 7-7" />);
 export const IconPlus = make(<path d="M12 5v14M5 12h14" />);

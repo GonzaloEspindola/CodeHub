@@ -6,7 +6,7 @@ import ProjectConfig from "./ProjectConfig";
 import Tabs from "./Tabs";
 import Notes from "./Notes";
 import TaskBoard from "./TaskBoard";
-import { ProjectIcon, Status } from "./ui";
+import { CloseButton, ProjectIcon, Status } from "./ui";
 import type { ActionCfg, Automation, Folder, GitInfo, Group, RepoDetails, Summary, Task } from "./types";
 
 interface Props {
@@ -22,6 +22,10 @@ interface Props {
   onFolder: (patch: Pick<Folder, "notes" | "credentials">) => void;
   onRunAction: (action: ActionCfg) => void;
   onOpen: () => void;
+  /** Si ya está abierto: en vez de abrirlo, se trae al frente o se cierra. */
+  running: boolean;
+  onFront: () => void;
+  onClose: () => void;
   onBack: () => void;
   onRemove: () => void;
   onError: (message: string) => void;
@@ -63,7 +67,14 @@ function webUrl(remote: string): string | null {
 export default function ProjectDetail(p: Props) {
   const { group, folder } = p;
   const id = useId();
-  const [tab, setTab] = useState<Tab>(p.initialTab ?? "info");
+  const [tab, setTabNow] = useState<Tab>(p.initialTab ?? "info");
+  /** Hacia dónde entra el contenido: del lado de la pestaña elegida. */
+  const [dir, setDir] = useState(0);
+  const setTab = (next: Tab) => {
+    const order: Tab[] = ["info", "tasks", "notes", "config"];
+    setDir(Math.sign(order.indexOf(next) - order.indexOf(tab)));
+    setTabNow(next);
+  };
   const [details, setDetails] = useState<RepoDetails | null>(null);
 
   // Se vuelve a leer cuando cambia el estado de git (por ejemplo, al volver a la ventana).
@@ -122,15 +133,22 @@ export default function ProjectDetail(p: Props) {
             <Status summary={p.summary} />
           </div>
         </div>
-        <button className="btn-primary" onClick={p.onOpen}>
-          <IconPlay size={14} />
-          Abrir
-        </button>
+        {p.running ? (
+          <div className="open-actions">
+            <button className="btn-primary" onClick={p.onFront}>Traer al frente</button>
+            <CloseButton name={group.name} onClose={p.onClose} />
+          </div>
+        ) : (
+          <button className="btn-primary" onClick={p.onOpen}>
+            <IconPlay size={14} />
+            Abrir
+          </button>
+        )}
       </div>
 
       <Tabs items={tabs} value={tab} onChange={setTab} label={`Detalle de ${folder.name}`} idPrefix={id} />
 
-      <div key={tab} className="tab-panel" role="tabpanel" aria-labelledby={`${id}-${tab}`}>
+      <div key={tab} className="tab-panel" style={{ "--dir": dir } as CSSProperties} role="tabpanel" aria-labelledby={`${id}-${tab}`}>
         {tab === "config" ? (
           <ProjectConfig
             group={group}

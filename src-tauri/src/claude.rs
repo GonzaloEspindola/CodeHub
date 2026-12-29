@@ -38,6 +38,8 @@ pub struct Session {
     state: &'static str,
     /// Milisegundos desde 1970 del último cambio.
     at: u64,
+    /// Qué está haciendo (lo que le pediste) o qué espera (su mensaje). Solo en memoria: no se guarda.
+    detail: String,
 }
 
 #[derive(Default)]
@@ -55,6 +57,11 @@ fn now() -> u64 {
 
 fn broadcast(app: &AppHandle) {
     let _ = app.emit("claude-sessions", app.state::<Sessions>().list());
+}
+
+/// La primera línea con texto, recortada: alcanza para mostrar de qué se trata.
+fn first_line(text: &str) -> String {
+    text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().chars().take(120).collect()
 }
 
 /// Aplica un evento de hook al estado de las sesiones.
@@ -78,6 +85,7 @@ fn apply(app: &AppHandle, body: &Value) {
         }
         _ => return,
     };
+    let detail = first_line(field(if state == "working" { "prompt" } else { "message" }));
     let mut changed = None;
     if let Ok(mut m) = app.state::<Sessions>().0.lock() {
         let cwd = if cwd.is_empty() { m.get(id).map(|s| s.cwd.clone()).unwrap_or_default() } else { cwd.to_string() };
@@ -85,7 +93,7 @@ fn apply(app: &AppHandle, body: &Value) {
         if before != Some(state) {
             changed = Some(cwd.clone());
         }
-        m.insert(id.to_string(), Session { id: id.to_string(), cwd, state, at: now() });
+        m.insert(id.to_string(), Session { id: id.to_string(), cwd, state, at: now(), detail });
     }
     broadcast(app);
     // Aviso en pantalla cuando termina o pide algo (no cuando empieza a trabajar, que lo pediste vos).
@@ -242,4 +250,16 @@ pub fn claude_connect(app: AppHandle, on: bool) -> Result<HooksStatus, String> {
     fs::write(&path, text).map_err(|e| e.to_string())?;
     log::info!("Avisos de Claude Code {}", if on { "conectados" } else { "desconectados" });
     claude_hooks(app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::first_line;
+
+    #[test]
+    fn keeps_the_first_line_with_text() {
+        assert_eq!(first_line("\n  Arreglá el login \nmás detalle"), "Arreglá el login");
+        assert_eq!(first_line(&"ñ".repeat(200)).chars().count(), 120);
+        assert_eq!(first_line(""), "");
+    }
 }

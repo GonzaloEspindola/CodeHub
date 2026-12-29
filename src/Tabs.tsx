@@ -12,6 +12,38 @@ interface Props<T extends string> {
   children?: ReactNode;
 }
 
+/**
+ * El fondo de la opción activa en un selector: se desliza de una a otra. Va adentro del contenedor (con la clase
+ * `glide`), que marca la opción elegida con `active`; `on` cambia cuando cambia la elegida.
+ */
+export function Glider({ on }: { on: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const root = el?.parentElement;
+    if (!el || !root) return;
+    const place = () => {
+      const target = root.querySelector<HTMLElement>(":scope > .active");
+      el.style.opacity = target ? "1" : "0";
+      if (!target) return;
+      el.style.width = `${target.offsetWidth}px`;
+      el.style.height = `${target.offsetHeight}px`;
+      el.style.transform = `translate(${target.offsetLeft}px, ${target.offsetTop}px)`;
+    };
+    place();
+    // La primera ubicación no se anima: aparece ya en su lugar.
+    const frame = requestAnimationFrame(() => (el.dataset.ready = "true"));
+    const ro = new ResizeObserver(place);
+    ro.observe(root);
+    for (const child of root.children) if (child !== el) ro.observe(child);
+    return () => {
+      cancelAnimationFrame(frame);
+      ro.disconnect();
+    };
+  }, [on]);
+  return <span ref={ref} className="glider" data-on={on} aria-hidden="true" />;
+}
+
 /** Pestañas con un indicador que se desliza hasta la activa. */
 export default function Tabs<T extends string>({ items, value, onChange, label, idPrefix, className, children }: Props<T>) {
   const list = useRef<HTMLDivElement>(null);

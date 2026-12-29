@@ -3,7 +3,7 @@ import ActionList, { ActionCard } from "./ActionList";
 import { DEFAULT_LAYOUT, TEMPLATES } from "./layout";
 import LayoutEditor from "./LayoutEditor";
 import { IconArrowLeft, IconBriefcase, IconCheck, IconFolderPlus, IconHome, IconLayers, IconLayout, IconPlay, IconTrash, IconWindow } from "./icons";
-import { KindTile, Modal, Status, Switch } from "./ui";
+import { CloseButton, KindTile, Modal, Status, Switch } from "./ui";
 import { CATEGORY_LABEL, type ActionCfg, type ActionKind, type Automation, type Category, type ClaudeChat, type Group, type Summary, type WindowLayout } from "./types";
 
 interface Props {
@@ -20,6 +20,10 @@ interface Props {
   onEditGeneral: () => void;
   onRunAction: (action: ActionCfg) => void;
   onOpen: () => void;
+  /** Si el grupo tiene ventanas abiertas: en vez de abrirlo, se trae al frente o se cierra. */
+  running: boolean;
+  onFront: () => void;
+  onClose: () => void;
   onBack: () => void;
   onAddProject: () => void;
   onRemove: () => void;
@@ -87,10 +91,17 @@ export default function GroupConfig(p: Props) {
             <Status summary={p.summary} />
           </div>
         </div>
-        <button className="btn-primary" onClick={p.onOpen}>
-          <IconPlay size={14} />
-          Abrir grupo
-        </button>
+        {p.running ? (
+          <div className="open-actions">
+            <button className="btn-primary" onClick={p.onFront}>Traer al frente</button>
+            <CloseButton name={group.name} onClose={p.onClose} />
+          </div>
+        ) : (
+          <button className="btn-primary" onClick={p.onOpen}>
+            <IconPlay size={14} />
+            Abrir grupo
+          </button>
+        )}
       </div>
 
       <div className="panel tab-panel">

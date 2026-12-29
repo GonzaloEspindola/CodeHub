@@ -11,6 +11,8 @@ export interface ClaudeSession {
   cwd: string;
   state: ClaudeState;
   at: number;
+  /** Lo que le pediste (trabajando) o lo que dice que necesita (esperando). */
+  detail?: string;
 }
 
 export interface HooksStatus {

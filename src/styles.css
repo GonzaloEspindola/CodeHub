@@ -284,7 +284,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .notch-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
 
 /* Los diálogos oscurecen solo la forma del notch, no un rectángulo alrededor. */
-html.island-win .overlay { border-radius: 0 0 22px 22px; }
+html.island-win .overlay { inset: 0 12px 12px; border-radius: 0 0 22px 22px; }
+html[data-notch-side="left"] .overlay { border-bottom-left-radius: 0; }
+html[data-notch-side="right"] .overlay { border-bottom-right-radius: 0; }
 
 @keyframes notch-open { from { opacity: .4; transform: scaleY(.6) scaleX(.9); } }
 @keyframes notch-in { from { opacity: .4; transform: scaleX(1.3); } }
@@ -1840,3 +1842,111 @@ html[data-nav="back"]::view-transition-new(page) { animation-name: page-in-back;
 
 /* Hay una versión nueva: se ve también con el notch plegado. */
 .notch-update { flex: none; padding: 0 6px; border-radius: 999px; background: rgba(52, 211, 153, .16); color: #6ee7b7; font-size: 10.5px; font-weight: 600; line-height: 16px; font-variant-numeric: tabular-nums; }
+
+/* ---------- La forma del notch (Notch.tsx) ----------
+   La ventana es 12 px más ancha de cada lado y 12 más alta que el notch: ahí van las curvas que lo unen al borde de la
+   pantalla (--ear es el mismo valor que EAR en notch.rs). */
+
+.notch-stage { position: fixed; inset: 0; display: flex; justify-content: center; align-items: flex-start; --ear: 12px; }
+.notch-frame { position: relative; flex: none; --nb: #000000; --nb2: #000000; --nl: #000000; }
+.notch-clip { position: relative; width: 100%; height: 100%; overflow: hidden; background: #000000; border-radius: 0 0 var(--r) var(--r); transition: border-radius var(--base) var(--ease); }
+.notch-frame[data-side="left"] .notch-clip { border-bottom-left-radius: 0; }
+.notch-frame[data-side="right"] .notch-clip { border-bottom-right-radius: 0; }
+/* Al agrandarse, el contenido ya tiene su tamaño final y la forma lo va descubriendo (no se reacomoda en cada cuadro). */
+.notch-content { position: absolute; top: 0; left: 50%; width: 100%; height: 100%; transform: translateX(-50%); border-radius: inherit; }
+.notch-content > * { width: 100%; height: 100%; }
+.notch-content > :is(.island, .strip, .notch-alert) { position: absolute; inset: 0; border-radius: inherit; transform-origin: top center; animation: notch-fade 240ms var(--ease) both; }
+
+.notch-ear { position: absolute; width: var(--ear); height: var(--ear); pointer-events: none; transition: opacity var(--base) ease; }
+.notch-ear.left { right: calc(100% - 1px); top: 0; background: radial-gradient(circle at 0 100%, transparent calc(var(--ear) - 1.5px), var(--nl) calc(var(--ear) - 1px), var(--nb) var(--ear)); }
+.notch-ear.right { left: calc(100% - 1px); top: 0; background: radial-gradient(circle at 100% 100%, transparent calc(var(--ear) - 1.5px), var(--nl) calc(var(--ear) - 1px), var(--nb) var(--ear)); }
+/* Contra un costado de la pantalla: la curva de ese lado pasa abajo. */
+.notch-frame[data-side="left"] .notch-ear.left { right: auto; left: 0; top: calc(100% - 1px); background: radial-gradient(circle at 100% 100%, transparent calc(var(--ear) - 1.5px), var(--nl) calc(var(--ear) - 1px), var(--nb2) var(--ear)); }
+.notch-frame[data-side="right"] .notch-ear.right { left: auto; right: 0; top: calc(100% - 1px); background: radial-gradient(circle at 0 100%, transparent calc(var(--ear) - 1.5px), var(--nl) calc(var(--ear) - 1px), var(--nb2) var(--ear)); }
+
+@keyframes notch-fade { from { opacity: 0; } }
+
+/* ---------- Tira de proyectos abiertos ---------- */
+
+/* Plegado: una sola isla negra con un lugar por proyecto. Las medidas (alto y ancho de cada lugar, separación, margen)
+   son las mismas que usa stripLayout en Notch.tsx, y la curva del ancho, la de NotchFrame. */
+.strip { display: flex; align-items: center; justify-content: center; gap: 2px; padding: 0 6px 2px; background: #000000; color: #ffffff; }
+.strip-item { position: relative; flex: none; height: 32px; padding: 0 5px; border: 0; border-radius: 12px; background: transparent; color: inherit; display: flex; align-items: center; text-align: left; }
+.strip-item:hover { background: rgba(255, 255, 255, .08); }
+.strip-item.open { background: #1d1d21; }
+.strip-item:focus-visible { outline-offset: -2px; }
+.strip-item.more { width: 34px; justify-content: center; font-size: 11.5px; font-weight: 600; color: #a1a1ad; }
+.strip-text { display: flex; align-items: baseline; gap: 7px; overflow: hidden; white-space: nowrap; opacity: 0; transition: width 340ms cubic-bezier(.22, 1, .36, 1), margin 340ms cubic-bezier(.22, 1, .36, 1), opacity 160ms ease; }
+.strip-item.open .strip-text { margin: 0 7px 0 8px; opacity: 1; transition-delay: 0ms, 0ms, 60ms; }
+.strip-name { flex: none; max-width: 65%; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; font-weight: 600; letter-spacing: -.01em; }
+.strip-detail { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; color: #9b9ba8; }
+.strip-item.is-waiting .strip-detail { color: #ffc65c; }
+.strip-item.is-done .strip-detail { color: #6ee29a; }
+.strip-hub { position: relative; flex: none; display: flex; }
+.strip-hub.update::after { content: ""; position: absolute; top: 3px; left: 25px; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid #000000; background: #30d158; pointer-events: none; }
+
+.notch-content > .island { background: #000000; }
+.notch-content .island-bar { background: transparent; }
+
+/* El ícono sobre el color del proyecto, y alrededor el anillo con su estado. */
+.tile-c { width: 24px; height: 24px; border-radius: 7px; background: var(--pc); color: #ffffff; display: grid; place-items: center; font-size: 12px; font-weight: 700; line-height: 1; }
+.tile-c.has-icon { background: color-mix(in oklab, var(--pc) 34%, #1c1c21); }
+.tile-c img { width: 17px; height: 17px; object-fit: contain; border-radius: 3px; }
+.ring { position: relative; flex: none; width: 24px; height: 24px; display: grid; place-items: center; }
+.ring::after { content: ""; position: absolute; inset: -3px; border-radius: 10px; pointer-events: none; }
+.is-waiting > .ring::after { border: 1.75px solid #ffb020; animation: ring-blink 1.3s ease-in-out infinite; }
+.is-done > .ring::after { border: 1.75px solid #30d158; }
+.is-running > .ring::after { border: 1.75px dashed #30d158; animation: ring-blink 2.4s ease-in-out infinite; }
+.is-working > .ring::after { padding: 1.75px; background: conic-gradient(from var(--turn), transparent 30%, #ff9f5a); mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); animation: ring-turn 1.3s linear infinite; }
+@property --turn { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+@keyframes ring-turn { to { --turn: 360deg; } }
+@keyframes ring-blink { 50% { opacity: .3; } }
+
+.mini-dock { flex: none; display: flex; align-items: center; gap: 2px; }
+.mini { flex: none; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 11px; background: transparent; color: inherit; display: grid; place-items: center; }
+.mini:hover { background: rgba(255, 255, 255, .1); }
+.mini.front { background: #26262c; }
+.mini-more { height: 20px; min-width: 20px; padding: 0 3px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font-size: 10.5px; font-weight: 600; }
+.mini-more:hover { color: var(--ink); }
+
+/* ---------- Cambios de vista y de pestaña ---------- */
+
+.island-stage.enter { animation: stage-in 280ms var(--ease) both; }
+@keyframes stage-in { from { opacity: 0; transform: translateX(calc(var(--dir, 0) * 28px)); } }
+.tab-panel { animation-name: tab-in; }
+@keyframes tab-in { from { opacity: 0; transform: translate(calc(var(--dir, 0) * 22px), calc((1 - var(--dir, 0) * var(--dir, 0)) * 6px)); } }
+.group-pills, .chat-slider, .chat-feed, .term { animation: rise var(--base) var(--ease) both; }
+
+.glide { position: relative; }
+.glide > button { position: relative; z-index: 1; }
+.glide > button.active, .glide > .panel-btn.active.claude, .glide > .panel-btn.active.terminal { background: transparent; }
+.glide > .section-pill.active { border-color: transparent; }
+.glider { position: absolute; top: 0; left: 0; z-index: 0; border-radius: 999px; background: rgba(255, 255, 255, .13); pointer-events: none; }
+.glider[data-ready] { transition: transform var(--slow) var(--ease), width var(--slow) var(--ease), background-color var(--base) ease; }
+.view-toggle .glider { border-radius: 7px; background: var(--surface-2); }
+.section-pills .glider { background: var(--surface-2); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .2); }
+.panel-switch .glider[data-on="claude"] { background: rgba(217, 119, 87, .22); }
+.panel-switch .glider[data-on="terminal"] { background: rgba(74, 222, 128, .16); }
+
+/* ---------- Grupos abiertos: cerrar en vez de abrir ---------- */
+
+.open-actions { display: flex; align-items: center; gap: 6px; }
+.close-btn { height: 34px; padding: 0 14px; border: 1px solid var(--line-strong); border-radius: 999px; background: transparent; color: var(--ink-2); font-size: 13px; font-weight: 500; white-space: nowrap; }
+.close-btn.sm { height: 28px; padding: 0 11px; font-size: 12px; }
+.close-btn:hover { border-color: rgba(248, 113, 113, .5); color: var(--danger); }
+.close-btn.confirm { border-color: transparent; background: rgba(220, 38, 38, .22); color: #fca5a5; }
+.open-tag { display: inline-block; margin-left: 8px; vertical-align: 1px; padding: 0 7px; border-radius: 999px; background: rgba(52, 211, 153, .14); color: #6ee7b7; font-size: 10.5px; font-weight: 600; line-height: 16px; }
+.group-pill.live { box-shadow: inset 0 0 0 1px rgba(52, 211, 153, .3); }
+.group-pill.live::after { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--ok-dot); }
+
+/* ---------- Tamaños en píxeles de la disposición ---------- */
+
+.tracks { width: 100%; max-width: 340px; display: flex; flex-direction: column; gap: 4px; }
+.track { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
+.track.fixed { border-color: rgba(255, 255, 255, .28); }
+.track label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+.track-name { flex: 1; font-size: 12px; font-weight: 500; }
+.track input { width: 62px; height: 24px; padding: 0 7px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--bg); color: var(--ink); font: inherit; font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
+.track:not(.fixed) input:not(:focus) { color: var(--muted); }
+.track-pin { width: 46px; height: 24px; padding: 0; border: 0; border-radius: 7px; background: var(--chip); color: var(--muted); font-size: 11px; font-weight: 600; }
+.track-pin[aria-pressed="true"] { background: #ffffff; color: #09090b; }

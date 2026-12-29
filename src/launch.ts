@@ -32,7 +32,7 @@ export async function launch(
       join: getAutomation(group).joinFolders !== false,
       claudeChat,
       track: windowTrack(group, actions),
-      zones: zonesOf(layoutOf(group, general)),
+      zones: await zonesOf(layoutOf(group, general)),
     });
     return warnings.length > 0 ? warnings.join(" ") : null;
   } catch (e) {

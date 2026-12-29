@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { flushSync } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
@@ -7,7 +7,7 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { STORE_CHANGED, findIcon, gitInfo, loadStore, openFolder, pickFolders, saveStore } from "./api";
 import AddFolderDialog, { type Target } from "./AddFolderDialog";
 import { CHAT_MODES, claudeBinary, saveChatMode, savedChatMode, useClaudeChats, type ChatItem, type ChatMode } from "./agent";
-import { ackClaude, claudeHooks, CLAUDE_LABEL, inFolder, sessionsOf, topState, useClaudeSessions, type ClaudeSession } from "./claude";
+import { ackClaude, ago, claudeHooks, CLAUDE_LABEL, inFolder, sessionsOf, topState, useClaudeSessions, type ClaudeSession } from "./claude";
 import ClaudeConnect from "./ClaudeConnect";
 import { BranchPicker, TerminalPanel } from "./TerminalPanel";
 import { useTerminals } from "./terminal";
@@ -15,7 +15,7 @@ import DataDialog from "./DataDialog";
 import { addFolders } from "./groups";
 import { useUpdate } from "./update";
 import { LayoutDialog } from "./LayoutEditor";
-import { DEFAULT_LAYOUT, focusGroup, useActiveGroups, useFrontGroup } from "./layout";
+import { DEFAULT_LAYOUT, closeGroup, focusGroup, goLeisure, useActiveGroups, useFrontApp, useFrontGroup } from "./layout";
 import GroupConfig from "./GroupConfig";
 import GroupSection, { type View } from "./GroupSection";
 import {
@@ -28,6 +28,7 @@ import {
   IconChevron,
   IconCode,
   IconCompact,
+  IconCup,
   IconDownload,
   IconFolder,
   IconFolderPlus,
@@ -47,14 +48,16 @@ import {
   IconVolumeOn,
   IconX,
 } from "./icons";
-import { Mascot } from "./Mascot";
+import { Mascot, mascotColor, mascotHex } from "./Mascot";
 import ProjectDetail, { type Tab } from "./ProjectDetail";
-import Tabs from "./Tabs";
+import { fromHex, useIconColors } from "./colors";
+import { MiniDock, NotchFrame, Strip, Tile, stripLayout, type DockItem, type DockState, type Hub } from "./Notch";
+import Tabs, { Glider } from "./Tabs";
 import { launch, launchGroup, setMode } from "./launch";
 import { navigate } from "./motion";
 import { ALERT_EVENT, alertMessage, readNotify, saveNotify, type ClaudeAlert } from "./notify";
 import { folderSummary, groupSummary, taskCount } from "./status";
-import { GroupAvatar, IconButton } from "./ui";
+import { CloseButton, GroupAvatar, IconButton, initials } from "./ui";
 import {
   CATEGORY_LABEL,
   getAutomation,
@@ -98,9 +101,10 @@ const SECTIONS: { id: Section; label: string; icon: typeof IconLayers }[] = [
   { id: "personal", label: CATEGORY_LABEL.personal, icon: IconHome },
 ];
 
-/** El notch plegado: una pastilla chica arriba al centro. */
-const NOTCH_W = 260;
-const NOTCH_H = 34;
+/** El alto del notch plegado (el ancho depende de los proyectos abiertos). */
+const NOTCH_H = 40;
+/** «Ocio»: el dock para usar la PC fuera de los proyectos. */
+const LEISURE_COLOR = "rgb(45 178 166)";
 /** Dónde quedó el centro del notch (fracción del ancho del monitor), para el próximo inicio. */
 const NOTCH_CENTER_KEY = "codehub.notch.center";
 /** El notch con un aviso de Claude: más ancho y alto, como una notificación que sale del notch. */
@@ -148,6 +152,7 @@ export default function App() {
   const [loaded, setLoaded] = useState(false);
   const [infos, setInfos] = useState<Record<string, GitInfo>>({});
   const [icons, setIcons] = useState<Record<string, string | null>>({});
+  const iconColors = useIconColors(icons);
   const [filter, setFilter] = useState<Filter>("todos");
   const [section, setSection] = useState<Section>(() =>
     readPref<Section>(SECTION_KEY, "all", (r) => (r === "work" || r === "personal" ? r : "all")),
@@ -177,6 +182,7 @@ export default function App() {
   const [claudePath, setClaudePath] = useState<string | null | undefined>(undefined);
   const chats = useClaudeChats();
   const frontId = useFrontGroup();
+  const frontApp = useFrontApp();
   const [pending, setPending] = useState<Pending | null>(null);
   const [error, setError] = useState<string | null>(null);
   const claudeSessions = useClaudeSessions();
@@ -217,38 +223,18 @@ export default function App() {
     };
   }, []);
 
-  // Tamaño del notch según la vista; siempre pegado arriba, en la posición horizontal que elegiste.
-  const firstLayout = useRef(true);
-  useEffect(() => {
-    let w = 600;
-    let h = 244;
-    if (hasModal) {
-      w = editingLayout ? 780 : 640;
-      h = 580;
-    } else if (compact && notchAlert) {
-      w = ALERT_W;
-      h = ALERT_H;
-    } else if (compact) {
-      w = NOTCH_W;
-      h = NOTCH_H;
-    } else if (route.kind === "home") {
-      w = 600;
-      h = 244;
-    } else if (route.kind === "chat") {
-      w = 680;
-      h = 500;
-    } else if (route.kind === "project" || route.kind === "group") {
-      w = 840;
-      h = 600;
-    } else {
-      w = 740;
-      h = 540;
-    }
-    // La primera vez se pasa dónde lo dejaste la última vez (Rust lo recuerda mientras la app está abierta).
-    const center = firstLayout.current ? readPref<number | null>(NOTCH_CENTER_KEY, null, Number) : null;
-    firstLayout.current = false;
-    invoke("notch_layout", { width: w, height: h, center }).catch(() => {});
-  }, [compact, route.kind, hasModal, editingLayout, !!notchAlert]);
+  // Tamaño del notch según la vista; siempre pegado arriba, en la posición horizontal que elegiste. NotchFrame anima
+  // los cambios; la primera vez arranca donde lo dejaste (después Rust lo recuerda mientras la app está abierta).
+  const notchSize = (strip: number): [number, number] => {
+    if (hasModal) return [editingLayout ? 780 : 640, 580];
+    if (compact && notchAlert) return [ALERT_W, ALERT_H];
+    if (compact) return [strip, NOTCH_H];
+    if (route.kind === "home") return [600, 244];
+    if (route.kind === "chat") return [680, 500];
+    if (route.kind === "project" || route.kind === "group") return [840, 600];
+    return [740, 540];
+  };
+  const savedCenter = () => readPref<number | null>(NOTCH_CENTER_KEY, null, Number);
 
   // Se agranda al pasar el mouse y se pliega al salir, salvo mientras escribís o hay un diálogo abierto.
   const hovering = useRef(false);
@@ -305,7 +291,7 @@ export default function App() {
     };
   }, []);
   const startDrag = (e: React.MouseEvent, after?: (moved: boolean) => void) => {
-    if (e.button !== 0 || (e.target as HTMLElement).closest("button:not(.notch-pill), input, textarea, select, a")) return;
+    if (e.button !== 0 || (e.target as HTMLElement).closest("button:not(.strip-item), input, textarea, select, a")) return;
     window.clearTimeout(notchTimer.current);
     dragging.current = true;
     onDragEnd.current = after ?? null;
@@ -435,8 +421,12 @@ export default function App() {
     navigate(() => setRoute({ kind: "groups" }), "back", () => main.current?.scrollTo(0, listScroll.current));
   };
 
+  /** Hacia dónde entra la vista nueva: del lado del botón que se tocó. */
+  const [navDir, setNavDir] = useState(0);
   const goTopRoute = (kind: "home" | "chat" | "settings") => {
+    const place = (k: Route["kind"]) => (k === "chat" ? 1 : k === "settings" ? 2 : 0);
     setCompact(false);
+    setNavDir(Math.sign(place(kind) - place(route.kind)));
     setRoute({ kind });
   };
 
@@ -499,6 +489,14 @@ export default function App() {
     const own = getAutomation(group).actions.filter((x) => x.enabled && x.folderId === onlyFolderId);
     setError(await launch(group, own, store.layout));
   };
+
+  /** Trae al frente las ventanas del grupo; si ya no tenía ninguna, lo abre. */
+  const bringGroup = async (group: Group) => {
+    const brought = await focusGroup(group, store.layout).catch(() => false);
+    if (!brought) await openGroup(group);
+  };
+
+  const shutGroup = (group: Group) => closeGroup(group).catch((e) => setError(String(e)));
 
   const run = async (group: Group, actions: ActionCfg[]) => setError(await launch(group, actions, store.layout));
 
@@ -633,6 +631,106 @@ export default function App() {
   const groupRunning = (g: Group) => g.folders.some((f) => runningIn(f.id).length > 0);
   const openTargets = groupTargets.filter((t) => t.front || t.open || groupBusy(t.group) || groupRunning(t.group));
   const closedTargets = groupTargets.filter((t) => !openTargets.includes(t));
+  // «hace 3 min» se pone al día solo.
+  const [, setTick] = useState(0);
+  const anyDone = claudeSessions.some((s) => s.state === "done");
+  useEffect(() => {
+    if (!anyDone) return;
+    const t = window.setInterval(() => setTick((n) => n + 1), 30_000);
+    return () => window.clearInterval(t);
+  }, [anyDone]);
+
+  /** Lo último que hizo Claude en un chat de acá, si está respondiendo. */
+  const chatDoing = (folderId: string) => {
+    const last = [...chats.get(folderId).items].reverse().find((i) => i.kind === "tool" || i.kind === "text");
+    return last?.kind === "tool" ? `${last.name} ${last.detail}`.trim() : "Claude escribiendo…";
+  };
+  /** Qué está pasando en un grupo: primero lo que te espera, después lo que está en marcha. */
+  const groupStatus = (g: Group): { state: DockState; detail: string } => {
+    const mine = sessionsOf(g, claudeSessions).sort((x, y) => y.at - x.at);
+    const waiting = mine.find((s) => s.state === "waiting");
+    if (waiting) return { state: "waiting", detail: alertMessage(waiting.detail ?? "").replace(/^Pide permiso para usar /, "Permiso: ") || "Espera tu permiso" };
+    const busy = g.folders.find((f) => chats.get(f.id).busy);
+    if (busy) return { state: "working", detail: chatDoing(busy.id) };
+    const working = mine.find((s) => s.state === "working");
+    if (working) return { state: "working", detail: working.detail || "Claude trabajando" };
+    const done = mine.find((s) => s.state === "done");
+    if (done) return { state: "done", detail: `Listo ${ago(done.at)}` };
+    const running = g.folders.flatMap((f) => runningIn(f.id));
+    if (running.length > 0) return { state: "running", detail: running[0]!.running! + (running.length > 1 ? ` +${running.length - 1}` : "") };
+    const summary = groupSummary(g, infos);
+    return { state: null, detail: [groupBranch(g, infos), (summary.tone === "warn" || summary.tone === "info") && summary.label].filter(Boolean).join(" · ") || "Abierto" };
+  };
+  /** Pasa a un proyecto abierto: trae sus ventanas o, si solo tiene el chat o una terminal de acá, los muestra. */
+  const switchTo = async (g: Group) => {
+    ackClaude(sessionsOf(g, claudeSessions).filter((s) => s.state === "done"));
+    if (activeIds.includes(g.id) && (await focusGroup(g, store.layout).catch(() => false))) return;
+    pickGroup(g);
+    setPanel(groupRunning(g) && !groupBusy(g) ? "terminal" : "claude");
+    goTopRoute("chat");
+  };
+  // Un lugar en la isla por proyecto abierto, en el orden de siempre (no saltan de lugar al cambiar de uno a otro), y «Ocio».
+  const openGroups = store.groups.filter((g) => openTargets.some((t) => t.group.id === g.id));
+  const docks: DockItem[] = [
+    ...openGroups.map((g) => {
+      const index = store.groups.indexOf(g);
+      const withIcon = g.folders.find((f) => icons[f.path]);
+      const status = groupStatus(g);
+      return {
+        id: g.id,
+        name: g.name,
+        ...status,
+        front: g.id === frontId,
+        // El del ícono que se muestra; si no tiene o es gris, el de su avatar.
+        tile: (
+          <Tile color={iconColors[withIcon?.path ?? ""] ?? fromHex(mascotHex(mascotColor(g.id, index)))} icon={withIcon && icons[withIcon.path]}>
+            {initials(g.name)[0]}
+          </Tile>
+        ),
+        keys: index < 9 ? `Ctrl+Alt+${index + 1}` : undefined,
+        onPick: () => void switchTo(g),
+      };
+    }),
+    {
+      id: "leisure",
+      name: "Ocio",
+      detail: frontId === null ? (frontApp ?? "Tiempo libre") : "Tiempo libre",
+      state: null,
+      front: frontId === null,
+      tile: <Tile color={LEISURE_COLOR}><IconCup size={14} strokeWidth={2.2} /></Tile>,
+      onPick: () => void goLeisure().catch((e) => setError(String(e))),
+    },
+  ];
+  // Lo que pasa en un proyecto sin dock (cerrado, o una carpeta que no está en CodeHub) se cuenta en la pastilla.
+  const hasDock = (s: ClaudeSession) => openGroups.some((g) => g.folders.some((f) => inFolder(s, f)));
+  const outside = claudeSessions.filter((s) => !hasDock(s)).sort((x, y) => y.at - x.at);
+  const outsideTop = topState(outside);
+  const outsideSession = outside.find((x) => x.state === outsideTop);
+  const owner = outsideSession && store.groups.find((x) => x.folders.some((f) => inFolder(outsideSession, f)));
+  const count = (state: DockState) => docks.filter((d) => d.state === state).length;
+  const [waiting, working] = [count("waiting"), count("working")];
+  const hubTitle = outsideSession ? (owner?.folders.find((x) => inFolder(outsideSession, x))?.name ?? folderLabel(outsideSession.cwd)) : "CodeHub";
+  const hubDetail = outsideSession
+    ? outsideSession.state === "waiting"
+      ? alertMessage(outsideSession.detail ?? "") || "Espera tu permiso"
+      : outsideSession.state === "working"
+        ? outsideSession.detail || "Claude trabajando"
+        : `Terminó ${ago(outsideSession.at)}`
+    : waiting > 0
+      ? `${waiting} ${waiting === 1 ? "te espera" : "te esperan"}`
+      : working > 0
+        ? `${working} trabajando`
+        : openGroups.length > 0
+          ? `${openGroups.length} ${openGroups.length === 1 ? "abierto" : "abiertos"}`
+          : "Nada abierto";
+  const hubMood = outsideTop ?? (waiting > 0 ? "waiting" : working > 0 ? "working" : count("done") > 0 ? "done" : count("running") > 0 ? "running" : openGroups.length > 0 ? "normal" : "sleeping");
+  const hub: Hub = { title: hubTitle, detail: hubDetail, state: outsideTop, open: !!outsideTop };
+  const [stripHover, setStripHover] = useState<string | null>(null);
+  // Al cambiar de vista la isla desaparece sin que el mouse «salga»: se olvida lo que tenía encima.
+  useEffect(() => setStripHover(null), [collapsed, !!notchAlert]);
+  const strip = stripLayout(docks, hub, stripHover);
+  const [frameW, frameH] = notchSize(strip.width);
+
   /** Al elegir un grupo se vuelve al proyecto que usaste la última vez en él (o al primero). */
   const lastFolder = useRef<Record<string, string>>({});
   if (chatTarget) lastFolder.current[chatTarget.group.id] = chatTarget.folder.id;
@@ -641,7 +739,6 @@ export default function App() {
     setChatFolderId(g.folders.some((f) => f.id === last) ? last! : (g.folders[0]?.id ?? null));
   };
   const shownTab = chatTab ?? (openTargets.length > 0 ? "open" : "closed");
-  const busyChat = chatTargets.find((t) => chats.get(t.folder.id).busy) ?? null;
   const chatLen = chat?.items.length ?? 0;
   const chatTail = chat?.items[chatLen - 1];
   // El chat siempre arranca abajo de todo, con lo último. Se queda pegado abajo mientras llega texto o la ventana
@@ -737,10 +834,7 @@ export default function App() {
     const group = store.groups.find((g) => g.folders.some((f) => inFolder(s, f)));
     if (s.state === "done") ackClaude([s]);
     if (alertKey) setDismissedAlert(alertKey);
-    if (group) {
-      const brought = await focusGroup(group, store.layout).catch(() => false);
-      if (!brought) await openGroup(group);
-    }
+    if (group) await bringGroup(group);
   };
 
   // El aviso de permiso se va cuando la sesión deja de esperar; el de «terminó», solo a los segundos.
@@ -775,10 +869,7 @@ export default function App() {
       return;
     }
     const group = alertTarget?.group;
-    if (group) {
-      const brought = await focusGroup(group, store.layout).catch(() => false);
-      if (!brought) await openGroup(group);
-    }
+    if (group) await bringGroup(group);
   };
   const alertOk = () => {
     if (notchAlert?.state === "done") ackClaude([{ id: notchAlert.id, cwd: notchAlert.cwd, state: "done", at: 0 }]);
@@ -795,7 +886,7 @@ export default function App() {
     const waiting = notchAlert.state === "waiting";
     const message = alertMessage(notchAlert.message);
     return (
-      <div className="island-viewport notch-viewport">
+      <NotchFrame width={frameW} height={frameH} radius={24} center={savedCenter}>
         <div className={`notch-alert ${notchAlert.state}`} role="alert">
           <Mascot size={50} mood={notchAlert.state} />
           <div className="notch-alert-body">
@@ -817,79 +908,32 @@ export default function App() {
           </div>
           {!waiting && <span className="notch-alert-timer" style={{ animationDuration: `${ALERT_DONE_MS}ms` }} />}
         </div>
-      </div>
+      </NotchFrame>
     );
   }
 
   if (collapsed) {
-    const frontGroup = store.groups.find((g) => g.id === frontId) ?? null;
-    const sessionName = (s: ClaudeSession) => {
-      const g = store.groups.find((x) => x.folders.some((f) => inFolder(s, f)));
-      return g?.folders.find((x) => inFolder(s, x))?.name ?? g?.name ?? folderLabel(s.cwd);
-    };
-    const working = claudeSessions.find((s) => s.state === "working");
-    let tone: "waiting" | "done" | "working" | "running" | "idle" = "idle";
-    let title = frontGroup?.name ?? "CodeHub";
-    let detail = frontGroup ? groupBranch(frontGroup, infos) : store.groups.length === 0 ? "sin proyectos" : `${store.groups.length} grupos`;
-    if (latestAttentionSession?.state === "waiting") {
-      tone = "waiting";
-      title = sessionName(latestAttentionSession);
-      detail = "necesita tu permiso";
-    } else if (busyChat) {
-      const last = [...chats.get(busyChat.folder.id).items].reverse().find((i) => i.kind === "tool" || i.kind === "text");
-      tone = "working";
-      title = busyChat.folder.name;
-      detail = last?.kind === "tool" ? `${last.name} ${last.detail}`.trim() : "Claude escribiendo…";
-    } else if (working) {
-      tone = "working";
-      title = sessionName(working);
-      detail = "Claude trabajando";
-    } else if (latestAttentionSession?.state === "done") {
-      tone = "done";
-      title = sessionName(latestAttentionSession);
-      detail = "Claude terminó";
-    }
-    // Procesos de las terminales (un servidor levantado, por ejemplo): si no hay nada de Claude, son lo principal.
-    const runningTerms = terminals.terms.filter((t) => t.running);
-    if (tone === "idle" && runningTerms.length > 0) {
-      const t = runningTerms[0]!;
-      tone = "running";
-      title = store.groups.flatMap((g) => g.folders).find((f) => f.id === t.folderId)?.name ?? "Terminal";
-      detail = t.running! + (runningTerms.length > 1 ? `  +${runningTerms.length - 1}` : "");
-    }
-
     return (
-      <div className="island-viewport notch-viewport">
-        <button
-          type="button"
-          className={`notch-pill tone-${tone}`}
-          title="CodeHub"
-          onMouseEnter={expandSoon}
-          // Apretar empieza el arrastre; si se soltó sin moverlo fue un clic y se agranda.
-          onMouseDown={(e) => startDrag(e, (moved) => !moved && setCompact(false))}
-          // Con el teclado (Enter o espacio) no hay arrastre: se agranda directo.
-          onClick={(e) => e.detail === 0 && setCompact(false)}
-        >
-          <NotchGlyph tone={tone} />
-          <span className="notch-title">{title}</span>
-          {detail && <span className="notch-detail">{detail}</span>}
-          {update.info && (
-            <span className="notch-update" title={`Versión ${update.info.version} disponible · abrí Ajustes para actualizar`}>
-              ↑ {update.info.version}
-            </span>
-          )}
-          {tone !== "running" && runningTerms.length > 0 && (
-            <span className="notch-run" title={runningTerms.map((t) => t.running).join("\n")}>
-              ▶ {runningTerms.length}
-            </span>
-          )}
-        </button>
-      </div>
+      <NotchFrame width={frameW} height={frameH} radius={20} center={savedCenter}>
+        <Strip
+          layout={strip}
+          hub={{ ...hub, icon: <Mascot size={24} mood={hubMood} />, update: !!update.info }}
+          onHover={setStripHover}
+          onPress={(e, click) => startDrag(e, (moved) => !moved && click())}
+          onExpand={() => setCompact(false)}
+          onExpandSoon={expandSoon}
+          onCancelExpand={() => window.clearTimeout(notchTimer.current)}
+          onMore={showGroups}
+        />
+      </NotchFrame>
     );
   }
 
+  const browsing = route.kind === "groups" || route.kind === "group" || route.kind === "project";
   const stageClass = [
     "island-stage",
+    // Las vistas de grupos ya tienen su propia transición (navigate).
+    !browsing && "enter",
     route.kind === "home" && !showAlertHero && store.groups.length > 0 && "split",
     showAlertHero && (latestAttentionSession?.state === "waiting" ? "glow-waiting" : "glow-done"),
     route.kind === "chat" && "glow-chat",
@@ -898,7 +942,7 @@ export default function App() {
     .join(" ");
 
   return (
-    <div className="island-viewport notch-viewport">
+    <NotchFrame width={frameW} height={frameH} radius={22} center={savedCenter}>
       <div className="island notch-open">
         <header className="island-bar" onMouseDown={(e) => startDrag(e)}>
           <div className="island-bar-group">
@@ -931,6 +975,8 @@ export default function App() {
               <IconPlus size={16} />
             </button>
           </div>
+
+          <MiniDock items={docks} onMore={showGroups} />
 
           <div className="island-bar-group">
             <button
@@ -994,7 +1040,7 @@ export default function App() {
           </div>
         )}
 
-        <div className={stageClass}>
+        <div key={browsing ? "browse" : route.kind} className={stageClass} style={{ "--dir": navDir } as CSSProperties}>
           {error && (
             <div className="notice" role="alert" style={{ margin: "10px 12px 0" }}>
               <IconAlert size={15} />
@@ -1100,17 +1146,33 @@ export default function App() {
                               ? CLAUDE_LABEL[activeGroupClaude]
                               : activeGroupTasks.todo + activeGroupTasks.doing > 0
                                 ? `${activeGroupTasks.todo + activeGroupTasks.doing} tareas abiertas`
-                                : "Listo para abrir el entorno"}
+                                : activeIds.includes(activeGroup.id)
+                                  ? "Abierto"
+                                  : "Listo para abrir el entorno"}
                           </span>
                         </div>
                       </div>
 
                       <div className="hero-actions">
-                        <button type="button" className="btn-primary sm" onClick={() => openGroup(activeGroup)}>
-                          <IconPlay size={11} />
-                          Abrir
-                        </button>
-                        {activeGroup.folders[0] && (
+                        {activeIds.includes(activeGroup.id) ? (
+                          <>
+                            <button type="button" className="btn-primary sm" onClick={() => bringGroup(activeGroup)}>
+                              Al frente
+                            </button>
+                            <CloseButton key={activeGroup.id} className="sm" name={activeGroup.name} onClose={() => shutGroup(activeGroup)} />
+                            {activeGroup.folders[0] && (
+                              <IconButton label="Detalle" tip={false} onClick={() => showProject(activeGroup.id, activeGroup.folders[0]!.id)}>
+                                <IconList size={14} />
+                              </IconButton>
+                            )}
+                          </>
+                        ) : (
+                          <button type="button" className="btn-primary sm" onClick={() => openGroup(activeGroup)}>
+                            <IconPlay size={11} />
+                            Abrir
+                          </button>
+                        )}
+                        {!activeIds.includes(activeGroup.id) && activeGroup.folders[0] && (
                           <button
                             type="button"
                             className="btn-secondary"
@@ -1127,19 +1189,20 @@ export default function App() {
 
                 {/* Tarjeta derecha: grilla 2x2 de grupos (Imagen 3) */}
                 <section className="island-card group-grid-card" aria-label="Grupos">
-                  <div className="group-pills">
+                  <div className="group-pills" key={safePage}>
                     {pagedGroups.map((g, i) => {
                       const idx = safePage * 4 + i;
                       const icon = g.folders.map((f) => icons[f.path]).find(Boolean);
                       const isSelected = activeGroup?.id === g.id;
+                      const live = activeIds.includes(g.id);
                       return (
                         <button
                           key={g.id}
                           type="button"
-                          className={isSelected ? "group-pill active" : "group-pill"}
-                          title={`${g.name} · Doble clic para abrir`}
+                          className={["group-pill", isSelected && "active", live && "live"].filter(Boolean).join(" ")}
+                          title={live ? `${g.name} · Abierto · Doble clic para traerlo al frente` : `${g.name} · Doble clic para abrir`}
                           onClick={() => setSelectedId(g.id)}
-                          onDoubleClick={() => openGroup(g)}
+                          onDoubleClick={() => (live ? bringGroup(g) : openGroup(g))}
                         >
                           <GroupAvatar group={g} icon={icon} index={idx} size={22} />
                           <span className="group-pill-name">{g.name}</span>
@@ -1181,7 +1244,8 @@ export default function App() {
             /* ---------- CHAT DE CLAUDE CODE en el proyecto que tenés abierto ---------- */
             <div className={panel === "terminal" ? "chat-stage is-terminal" : "chat-stage"}>
               <div className="chat-head">
-                <div className="chat-tabs" role="tablist" aria-label="Grupos">
+                <div className="chat-tabs glide" role="tablist" aria-label="Grupos">
+                  <Glider on={shownTab} />
                   {(["open", "closed"] as const).map((tab) => (
                     <button
                       key={tab}
@@ -1198,7 +1262,8 @@ export default function App() {
                 </div>
                 {chatTarget && (
                   <div className="chat-tools">
-                    <div className="panel-switch" role="tablist" aria-label="Claude o terminal">
+                    <div className="panel-switch glide" role="tablist" aria-label="Claude o terminal">
+                      <Glider on={panel} />
                       <button
                         type="button"
                         role="tab"
@@ -1225,7 +1290,8 @@ export default function App() {
                 )}
                 {chatTarget && panel === "claude" && (
                   <div className="chat-tools">
-                    <div className="chat-modes" role="radiogroup" aria-label="Permisos">
+                    <div className="chat-modes glide" role="radiogroup" aria-label="Permisos">
+                      <Glider on={chatMode} />
                       {CHAT_MODES.map((m) => (
                         <button
                           key={m.id}
@@ -1254,6 +1320,7 @@ export default function App() {
               </div>
 
               <div
+                key={shownTab}
                 className="chat-slider"
                 aria-label={shownTab === "open" ? "Grupos abiertos" : "Grupos cerrados"}
                 onWheel={(e) => {
@@ -1265,7 +1332,7 @@ export default function App() {
                     {shownTab === "open" ? "No hay grupos abiertos ahora." : "Todos tus grupos están abiertos."}
                   </span>
                 )}
-                {(shownTab === "open" ? openTargets : closedTargets).map((t, i) => {
+                {(shownTab === "open" ? openTargets : closedTargets).map((t) => {
                   const icon = t.group.folders.map((f) => icons[f.path]).find(Boolean);
                   const active = chatTarget?.group.id === t.group.id;
                   const busy = groupBusy(t.group);
@@ -1279,7 +1346,7 @@ export default function App() {
                       title={`${t.group.name} · ${n} ${n === 1 ? "proyecto" : "proyectos"}${t.front ? " · al frente" : ""}${running ? " · con procesos corriendo" : ""}`}
                       onClick={() => pickGroup(t.group)}
                     >
-                      <GroupAvatar group={t.group} icon={icon} index={i} size={16} />
+                      <GroupAvatar group={t.group} icon={icon} index={store.groups.indexOf(t.group)} size={16} />
                       {t.group.name}
                       {n > 1 && <span className="chat-chip-count">{n}</span>}
                       {(busy || running || t.front) && (
@@ -1362,7 +1429,7 @@ export default function App() {
                 />
               ) : (
               <>
-              <div className="chat-feed" ref={chatFeed}>
+              <div className="chat-feed" ref={chatFeed} key={chatTarget?.folder.id}>
                 {!chatTarget ? (
                   <div className="chat-bubble-bot">Agregá un proyecto para hablar con Claude Code desde acá.</div>
                 ) : claudePath === null ? (
@@ -1511,6 +1578,9 @@ export default function App() {
                   onLayout={(l) => setGroupLayout(configGroup.id, l)}
                   onEditGeneral={() => setEditingLayout(true)}
                   onRunAction={(a) => run(configGroup, [a])}
+                  running={activeIds.includes(configGroup.id)}
+                  onFront={() => bringGroup(configGroup)}
+                  onClose={() => shutGroup(configGroup)}
                   onOpen={() => openGroup(configGroup)}
                   onBack={showGroups}
                   onAddProject={() => startAdd(configGroup.id)}
@@ -1531,6 +1601,10 @@ export default function App() {
                   onTasks={(tasks) => updateFolder(current.group.id, current.folder.id, { tasks })}
                   onFolder={(patch) => updateFolder(current.group.id, current.folder.id, patch)}
                   onRunAction={(a) => run(current.group, [a])}
+                  // Las ventanas se siguen por grupo: con varios proyectos no se sabe si es este el que está abierto.
+                  running={current.group.folders.length === 1 && activeIds.includes(current.group.id)}
+                  onFront={() => bringGroup(current.group)}
+                  onClose={() => shutGroup(current.group)}
                   onOpen={() => openGroup(current.group, current.folder.id)}
                   onBack={showGroups}
                   onRemove={() => removeFolder(current.group, current.folder)}
@@ -1565,7 +1639,8 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="section-pills" role="group" aria-label="Categorías">
+                  <div className="section-pills glide" role="group" aria-label="Categorías">
+                    <Glider on={section} />
                     {SECTIONS.map((s) => {
                       const Icon = s.icon;
                       const active = section === s.id;
@@ -1586,7 +1661,8 @@ export default function App() {
                   </div>
 
                   <Tabs items={FILTERS} value={filter} onChange={setFilter} label="Filtro">
-                    <div className="view-toggle" role="group" aria-label="Ver proyectos como">
+                    <div className="view-toggle glide" role="group" aria-label="Ver proyectos como">
+                      <Glider on={view} />
                       {(["list", "cards"] as const).map((v) => (
                         <button
                           key={v}
@@ -1615,7 +1691,7 @@ export default function App() {
                       </button>
                     </div>
                   ) : (
-                    <div className="list">
+                    <div className="list" key={`${section}:${filter}:${view}`}>
                       {visible.map((g, i) => (
                         <GroupSection
                           key={g.id}
@@ -1630,6 +1706,9 @@ export default function App() {
                           branch={groupBranch(g, infos)}
                           summarize={folderSummary}
                           onToggle={() => toggleGroup(g.id)}
+                          running={activeIds.includes(g.id)}
+                          onFront={() => bringGroup(g)}
+                          onClose={() => shutGroup(g)}
                           onOpen={(fid) => openGroup(g, fid)}
                           onView={(fid, tab) => showProject(g.id, fid, tab)}
                           onConfigure={() => showGroupConfig(g.id)}
@@ -1675,7 +1754,7 @@ export default function App() {
       {connecting && (
         <ClaudeConnect onClose={() => setConnecting(false)} onChange={(s) => setClaudeConnected(s.installed)} />
       )}
-    </div>
+    </NotchFrame>
   );
 }
 

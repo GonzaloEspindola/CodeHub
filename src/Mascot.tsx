@@ -34,6 +34,9 @@ export function mascotColor(seed: string, index?: number): MascotColor {
   return ORDER[Math.abs(hash) % ORDER.length]!;
 }
 
+/** El color principal de una familia, en hexadecimal. */
+export const mascotHex = (color: MascotColor) => PALETTE[color][1];
+
 /** El color de la luz de la antena y de los ojos en cada estado. */
 const LIGHT: Record<MascotMood, string> = {
   normal: "#93c5fd",

@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef, type CSSProperties } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { IconLayout } from "./icons";
-import { ROLES, TEMPLATES, moveSplit, rectsOf, splitsOf, type Rect } from "./layout";
+import { ROLES, TEMPLATES, layoutArea, moveSplit, rectsOf, setTrack, splitsOf, tracksOf, type Area, type Rect, type Track } from "./layout";
 import { KindTile, Modal, Switch } from "./ui";
 import type { ActionKind, LayoutTemplate, WindowLayout, WindowRole } from "./types";
 
@@ -22,9 +22,9 @@ function Screen({ rects, className, children }: { rects: Rect[]; className?: str
 }
 
 /** La vista grande: zonas con lo que va en cada una y divisores que se arrastran para cambiar el tamaño. */
-function SizedScreen({ value, onChange }: { value: WindowLayout; onChange: (next: WindowLayout) => void }) {
+function SizedScreen({ value, area, onChange }: { value: WindowLayout; area: Area | null; onChange: (next: WindowLayout) => void }) {
   const screen = useRef<HTMLDivElement>(null);
-  const splits = splitsOf(value);
+  const splits = splitsOf(value, area);
 
   const drag = (i: number, axis: "x" | "y") => (e: React.PointerEvent<HTMLElement>) => {
     const el = screen.current;
@@ -34,7 +34,7 @@ function SizedScreen({ value, onChange }: { value: WindowLayout; onChange: (next
     const r = el.getBoundingClientRect();
     const move = (ev: PointerEvent) => {
       const at = axis === "x" ? (ev.clientX - r.left) / r.width : (ev.clientY - r.top) / r.height;
-      onChange({ ...value, splits: moveSplit(value, i, at) });
+      onChange(moveSplit(value, i, at, area));
     };
     const target = e.currentTarget;
     const up = () => {
@@ -54,16 +54,16 @@ function SizedScreen({ value, onChange }: { value: WindowLayout; onChange: (next
     if (dir < 0) return;
     e.preventDefault();
     const step = (e.shiftKey ? 0.1 : 0.02) * (dir === 0 ? -1 : 1);
-    onChange({ ...value, splits: moveSplit(value, i, splits[i] + step) });
+    onChange(moveSplit(value, i, splits[i] + step, area));
   };
 
   return (
-    <div ref={screen} className="screen lg">
-      {rectsOf(value).map((z, i) => {
+    <div ref={screen} className="screen lg" style={area ? { aspectRatio: `${area.w} / ${area.h}` } : undefined}>
+      {rectsOf(value, area).map((z, i) => {
         const here = ROLES.filter((r) => value.zones[r.id] === i);
         return (
           <span key={i} className="screen-zone" style={place(z)}>
-            <span className="zone-size">{Math.round(z.w * 100)} × {Math.round(z.h * 100)} %</span>
+            <span className="zone-size">{area ? `${Math.round(z.w * area.w)} × ${Math.round(z.h * area.h)} px` : `${Math.round(z.w * 100)} × ${Math.round(z.h * 100)} %`}</span>
             {here.length === 0 ? (
               <span className="zone-empty">Libre</span>
             ) : (
@@ -103,10 +103,68 @@ function SizedScreen({ value, onChange }: { value: WindowLayout; onChange: (next
   );
 }
 
+const trackName = (t: Track, count: number) =>
+  t.axis === "x"
+    ? count === 2 ? ["Izquierda", "Derecha"][t.index] : ["Izquierda", "Centro", "Derecha"][t.index]
+    : ["Arriba", "Abajo"][t.index];
+
+/** El tamaño de una columna o fila en píxeles. Escribir un número lo fija; vaciarlo lo suelta. */
+function TrackField({ track, name, onSize }: { track: Track; name: string; onSize: (px: number | null) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const save = () => {
+    if (draft === null) return;
+    const px = Number.parseInt(draft, 10);
+    setDraft(null);
+    if (draft.trim() === "") onSize(null);
+    else if (px > 0 && px !== track.size) onSize(px);
+  };
+  return (
+    <div className={track.fixed ? "track fixed" : "track"}>
+      <label>
+        <span className="track-name">{name}</span>
+        <input
+          type="text"
+          inputMode="numeric"
+          value={draft ?? String(track.size)}
+          aria-label={`${name}: ${track.axis === "x" ? "ancho" : "alto"} en píxeles`}
+          onFocus={(e) => e.currentTarget.select()}
+          onChange={(e) => setDraft(e.target.value.replace(/\D/g, ""))}
+          onBlur={save}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              save();
+            }
+          }}
+        />
+        <span className="muted small">px</span>
+      </label>
+      <button
+        type="button"
+        className="track-pin"
+        aria-pressed={track.fixed}
+        title={track.fixed ? "Tamaño fijo: tocá para que se adapte" : "Se adapta: tocá para fijar este tamaño"}
+        onClick={() => onSize(track.fixed ? null : track.size)}
+      >
+        {track.fixed ? "Fijo" : "Auto"}
+      </button>
+    </div>
+  );
+}
+
 /** Plantilla, tamaño de las zonas y dónde va cada tipo de ventana. */
 export default function LayoutEditor({ value, onChange }: { value: WindowLayout; onChange: (next: WindowLayout) => void }) {
   const id = useId();
-  const rects = rectsOf(value);
+  const [area, setArea] = useState<Area | null>(null);
+  useEffect(() => {
+    let alive = true;
+    layoutArea().then((a) => alive && setArea(a));
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const rects = rectsOf(value, area);
+  const tracks = area ? tracksOf(value, area) : [];
   const body = useRef<HTMLDivElement>(null);
 
   // Apagada, se ve atenuada y no recibe foco.
@@ -118,7 +176,7 @@ export default function LayoutEditor({ value, onChange }: { value: WindowLayout;
     // Las asignaciones a zonas que la plantilla nueva no tiene se pierden; los tamaños vuelven a los de la plantilla.
     const max = TEMPLATES[template].zones(TEMPLATES[template].defaults).length;
     const zones = Object.fromEntries(Object.entries(value.zones).filter(([, i]) => i !== undefined && i < max));
-    onChange({ ...value, template, zones, splits: undefined });
+    onChange({ ...value, template, zones, splits: undefined, px: undefined });
   };
 
   const assign = (role: WindowRole, zone: number | undefined) => onChange({ ...value, zones: { ...value.zones, [role]: zone } });
@@ -148,9 +206,21 @@ export default function LayoutEditor({ value, onChange }: { value: WindowLayout;
 
         <div className="layout-main">
           <div className="layout-preview">
-            <SizedScreen value={value} onChange={onChange} />
+            <SizedScreen value={value} area={area} onChange={onChange} />
+            {area && (
+              <div className="tracks" role="group" aria-label="Tamaños en píxeles">
+                {tracks.map((t) => (
+                  <TrackField
+                    key={`${value.template}-${t.axis}-${t.index}`}
+                    track={t}
+                    name={trackName(t, tracks.filter((x) => x.axis === t.axis).length)}
+                    onSize={(px) => onChange(setTrack(value, t, px, area))}
+                  />
+                ))}
+              </div>
+            )}
             {value.splits && (
-              <button type="button" className="btn-ghost layout-reset" onClick={() => onChange({ ...value, splits: undefined })}>
+              <button type="button" className="btn-ghost layout-reset" onClick={() => onChange({ ...value, splits: undefined, px: undefined })}>
                 Volver a los tamaños de la plantilla
               </button>
             )}
@@ -185,7 +255,8 @@ export default function LayoutEditor({ value, onChange }: { value: WindowLayout;
           </ul>
         </div>
         <p className="muted small layout-note">
-          Arrastrá las líneas entre zonas para cambiar su tamaño. Tocá una zona para ubicar cada ventana; tocala de nuevo
+          Arrastrá las líneas entre zonas para cambiar su tamaño, o escribilo en píxeles{area && ` (tenés ${area.w} × ${area.h} libres)`}:
+          lo fijo mide siempre eso y lo automático ocupa el resto. Tocá una zona para ubicar cada ventana; tocala de nuevo
           para que no se mueva. Con <kbd>Ctrl</kbd> mientras movés cualquier ventana, aparecen estas zonas para encastrarla
           y sumarla al grupo que estás usando.
         </p>

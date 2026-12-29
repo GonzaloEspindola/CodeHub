@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { loadStore } from "./api";
-import { DEFAULT_LAYOUT, ROLES, layoutOf, rectsOf, type Rect } from "./layout";
+import { DEFAULT_LAYOUT, ROLES, layoutArea, layoutOf, rectsOf, type Rect } from "./layout";
 
 interface Shown {
   rects: Rect[];
@@ -27,7 +27,7 @@ export default function Zones() {
       const store = await loadStore();
       const group = store.groups.find((g) => g.id === e.payload.group);
       const layout = group ? layoutOf(group, store.layout) : (store.layout ?? DEFAULT_LAYOUT);
-      const list = rectsOf(layout);
+      const list = rectsOf(layout, layout.px ? await layoutArea() : null);
       rects.current = list;
       last.current = null;
       setHover(null);

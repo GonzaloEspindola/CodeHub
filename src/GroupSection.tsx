@@ -1,9 +1,9 @@
 import { useEffect, useId, useRef, type CSSProperties } from "react";
-import { IconBranch, IconCheck, IconChevron, IconFolderPlus, IconPlay, IconSettings, IconTrash } from "./icons";
+import { IconBranch, IconCheck, IconChevron, IconFolderPlus, IconFront, IconPlay, IconSettings, IconTrash } from "./icons";
 import { vtName } from "./motion";
 import type { Tab } from "./ProjectDetail";
 import { CLAUDE_LABEL, type ClaudeState } from "./claude";
-import { IconButton, GroupAvatar, ProjectIcon, Status } from "./ui";
+import { CloseButton, IconButton, GroupAvatar, ProjectIcon, Status } from "./ui";
 import { CATEGORY_LABEL, type Folder, type GitInfo, type Group, type Summary } from "./types";
 
 export type View = "list" | "cards";
@@ -23,6 +23,10 @@ interface Props {
   onToggle: () => void;
   /** Abre el grupo completo, o solo un proyecto. */
   onOpen: (folderId?: string) => void;
+  /** Si el grupo tiene ventanas abiertas: en vez de abrirlo, se trae al frente o se cierra. */
+  running: boolean;
+  onFront: () => void;
+  onClose: () => void;
   /** Muestra el detalle de un proyecto, en la pestaña indicada. */
   onView: (folderId: string, tab?: Tab) => void;
   /** Abre la configuración del grupo (cómo se abre: ventana, Claude Code, acciones propias). */
@@ -48,6 +52,15 @@ export default function GroupSection(p: Props) {
     if (body.current) body.current.inert = !p.expanded;
   }, [p.expanded]);
 
+  const live = (
+    <>
+      <IconButton label={`Traer al frente ${group.name}`} tip="Al frente" onClick={p.onFront}>
+        <IconFront />
+      </IconButton>
+      <CloseButton className="sm" name={group.name} onClose={p.onClose} />
+    </>
+  );
+
   const project = (f: Folder, i: number) => {
     const info = p.infos[f.path];
     const view = () => p.onView(f.id);
@@ -59,9 +72,12 @@ export default function GroupSection(p: Props) {
         <IconButton label={`Configurar ${f.name}`} tip="Configurar" className="spin" onClick={() => p.onView(f.id, "config")}>
           <IconSettings />
         </IconButton>
-        <IconButton label={`Abrir ${f.name}`} tip="Abrir" className="go" onClick={() => p.onOpen(f.id)}>
-          <IconPlay />
-        </IconButton>
+        {/* Las ventanas se siguen por grupo: si tiene varios proyectos, no se sabe cuál de ellos está abierto. */}
+        {p.running && group.folders.length === 1 ? live : (
+          <IconButton label={`Abrir ${f.name}`} tip="Abrir" className="go" onClick={() => p.onOpen(f.id)}>
+            <IconPlay />
+          </IconButton>
+        )}
       </div>
     );
     // Es un botón para llegar con el teclado; el clic sube a la fila, que es la que abre el detalle.
@@ -122,7 +138,10 @@ export default function GroupSection(p: Props) {
           <IconChevron className="chevron" />
           <span className="tile"><GroupAvatar group={group} icon={icon} index={p.index} size={26} /></span>
           <span className="row-name">
-            <span className="row-title">{group.name}</span>
+            <span className="row-title">
+              {group.name}
+              {p.running && <span className="open-tag">Abierto</span>}
+            </span>
             <span className="muted small row-sub">
               {plural(group.folders.length)}
               {p.showCategory && group.category && (
@@ -145,9 +164,11 @@ export default function GroupSection(p: Props) {
           <IconButton label={`Configurar el grupo ${group.name}`} tip="Configurar grupo" className="spin" onClick={p.onConfigure}>
             <IconSettings />
           </IconButton>
-          <IconButton label={`Abrir el grupo ${group.name}`} tip="Abrir grupo" className="go" onClick={() => p.onOpen()}>
-            <IconPlay />
-          </IconButton>
+          {p.running ? live : (
+            <IconButton label={`Abrir el grupo ${group.name}`} tip="Abrir grupo" className="go" onClick={() => p.onOpen()}>
+              <IconPlay />
+            </IconButton>
+          )}
         </div>
       </div>
 
