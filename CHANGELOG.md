@@ -5,6 +5,8 @@ los pasa a la versión nueva y ese texto es el que se ve al actualizar.
 
 ## [Sin publicar]
 
+## [2.1.1] - 2026-12-29
+
 - Clave nueva para firmar las actualizaciones: esta versión se instala a mano una vez; las siguientes llegan solas a la app.
 
 ## [2.1.0] - 2026-12-29
