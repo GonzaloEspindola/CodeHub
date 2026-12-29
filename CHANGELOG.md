@@ -5,6 +5,8 @@ los pasa a la versión nueva y ese texto es el que se ve al actualizar.
 
 ## [Sin publicar]
 
+## [2.1.0] - 2026-12-29
+
 - El notch se une al borde de la pantalla con curvas, también al llevarlo contra un costado.
 - Animaciones: el notch se agranda y se achica con fluidez, las vistas entran del lado del botón que tocaste y los selectores deslizan su fondo.
 - Proyectos abiertos siempre a la vista: el notch plegado es una isla con un ícono por proyecto, del color del proyecto. El anillo muestra su estado; el que está al frente, el que pide permiso y el que tiene el mouse encima se abren y cuentan qué pasa. Un clic lo trae al frente.
