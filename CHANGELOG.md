@@ -5,6 +5,8 @@ los pasa a la versión nueva y ese texto es el que se ve al actualizar.
 
 ## [Sin publicar]
 
+- Clave nueva para firmar las actualizaciones: esta versión se instala a mano una vez; las siguientes llegan solas a la app.
+
 ## [2.1.0] - 2026-12-29
 
 - El notch se une al borde de la pantalla con curvas, también al llevarlo contra un costado.

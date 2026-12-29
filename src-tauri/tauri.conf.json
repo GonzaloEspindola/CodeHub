@@ -101,7 +101,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEEyM0FBRDA3RTQzRTczNjkKUldScGN6N2tCNjA2b3RCYnlJWFFEVTdHazBTbW5YbnNjZTlyWHI3YkFiTjM4K0ViLzV6M1VEZ2UK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ5QkRCOUM3NzFFQ0Q4M0QKUldROTJPeHh4N205U1ZVVFNicURScWVHdVBRS0hzT0VXbTluRUNBWGpTVEU3VTJHdjk5UlU3dlgK",
       "endpoints": [
         "https://github.com/GonzaloEspindola/CodeHub/releases/latest/download/latest.json"
       ],
